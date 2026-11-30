@@ -31,6 +31,21 @@ const NOTHING_CANCELLED_DB: f64 = 1.0;
 /// a round trip, in seconds. See where it is used.
 const STILL_J: f64 = 0.02;
 
+/// On a network line, the least of this end's TRN that the search for a
+/// reflection and the far taps' learning are left, in seconds.
+const LEAST_ECHO: f64 = 0.4;
+
+/// How much further back than the round trip of phase 2 a reflection is
+/// looked for on a network line, in seconds.
+///
+/// On live-1796039986 phase 2 measured a round trip of 1.167 s and the
+/// reflection was 1.207 s back, 640 samples further: four of the steps of
+/// 160 samples that the echo makes in data on this trunk. The search ended
+/// 4 ms past the round trip and found nothing, in four calls of five, and
+/// the far end came in at 28 dB in phase 4 where the cancelled calls had
+/// 33.
+const NETWORK_STEPPED: f64 = 0.1;
+
 /// How long the two cancellers are compared for at a time, in seconds.
 const DRIFT_LOOK: f64 = 0.5;
 
@@ -38,6 +53,23 @@ const DRIFT_LOOK: f64 = 0.5;
 /// taps that follow, as a share of it, for the echo to have moved: an echo
 /// that is back up to 25 dB below the far end.
 const DRIFT_WORSE: f64 = 0.003;
+
+/// How fast an echo has to move through this end's TRN, in parts per
+/// million, for the canceller that follows drift to take over when the TRN
+/// ends, with no comparison of the two first.
+///
+/// The comparison takes a second at least, and from the end of this end's
+/// TRN to its next signal it compares nothing: an answer modem is silent for
+/// a second of phase 3. On a sound card's cable at 20 ppm the echo is a
+/// third of a sample out each second, and as loud as the far end. Over the
+/// 2 s to the middle of phase 4 the taps that stay left it 5 dB under the
+/// far end; the answer modem's receiver, which follows its decisions in
+/// phase 4, lost the call modem's TRN and never read its MP.
+///
+/// Read from the TRN, with nothing on the line but this end's own echo, the
+/// rate came within a part per million of the echo's from 18 to 22 ppm. An
+/// echo that does not move reads well under this.
+const DRIFT_AT_ONCE_PPM: f64 = 2.0;
 
 /// The least distance back that a reflection is looked for, in seconds.
 ///
@@ -246,6 +278,10 @@ impl Modem {
             heard.push(line);
         }
         self.echo.set_adapting(training);
+        // A renegotiation or a retrain is not data: sequences that repeat,
+        // which a search for a moved echo mistakes for one.
+        let retraining = self.status() == Status::Retraining;
+        self.echo.hold_network_search(retraining);
         let cleaned = self.echo.process(self.sent, line);
         if self.search_in > 0 {
             self.search_in -= 1;
@@ -272,12 +308,14 @@ impl Modem {
             self.trained_loss = self.echo.echo_return_loss();
             let removed = 10.0 * (self.heard_in_training / self.left_in_training.max(1e-30)).log10();
             let recorded = self.recorded.take();
+            // Where the fit starts in the recording.
+            let mut fitted_from = 0;
             if self.heard_in_training <= 1e-12 || removed <= NOTHING_CANCELLED_DB {
                 // No echo on this line. What the taps learned is noise.
                 self.echo.reset();
                 self.reflection = None;
                 self.fitted = None;
-            } else if let Some((sent, heard)) = recorded {
+            } else if let Some((sent, heard)) = recorded.as_ref() {
                 // The whole TRN, solved outright. What came back before
                 // the TRN is not fitted: the far end was not silent then.
                 //
@@ -287,7 +325,8 @@ impl Modem {
                 // itself. S, S-bar and PP are 432 symbols, which a long
                 // round trip uses up; the J then runs into the TRN.
                 let late = self.still_j().min((sent.len() - self.recorded_before) / 2);
-                self.fitted = self.echo.fit(&sent, &heard, self.recorded_before + late);
+                fitted_from = self.recorded_before + late;
+                self.fitted = self.echo.fit(sent, heard, fitted_from);
                 if let Some((learned, fitted)) = self.fitted {
                     self.trained_loss = self.trained_loss.max(learned.max(fitted));
                 }
@@ -319,8 +358,19 @@ impl Modem {
             } else if self.fitted.is_some() {
                 let mut follower = self.echo.clone();
                 follower.follow_drift(true);
-                self.follower = Some(follower);
-                (self.left, self.left_for, self.worse_looks) = ((0.0, 0.0), 0, 0);
+                // The copy follows the TRN that the taps were fitted to, so
+                // that it starts with the rate the echo moves at, and then
+                // takes this sample, which the recording does not have.
+                if let Some((sent, heard)) = recorded.as_ref() {
+                    follower.follow_through(sent, heard, fitted_from);
+                    follower.process(self.sent, line);
+                }
+                if follower.drift_ppm().abs() >= DRIFT_AT_ONCE_PPM {
+                    self.take_follower(follower);
+                } else {
+                    self.follower = Some(follower);
+                    (self.left, self.left_for, self.worse_looks) = ((0.0, 0.0), 0, 0);
+                }
             }
         }
         self.was_training = training;
@@ -364,8 +414,14 @@ impl Modem {
             // left; the other half is for the far taps to learn. The far
             // taps read what went out a round trip before they are placed,
             // so the canceller keeps that much.
+            //
+            // Not before the echo of TRN is back, as long as that leaves
+            // 0.4 s to search and learn in: with a round trip of over a
+            // second, half of a TRN is sooner than its echo, and the
+            // search then scored the echo of PP and of silence.
             self.echo.remember(last);
-            self.search_in = self.still_j().min(all / 2);
+            let least = (LEAST_ECHO * self.fs) as usize;
+            self.search_in = self.still_j().min(all.saturating_sub(least).max(all / 2));
             self.search_for = (all - self.search_in) / 2;
         } else {
             self.search_in = self.still_j().min(all / 4);
@@ -421,11 +477,16 @@ impl Modem {
         if self.worse_looks >= 2
             && let Some(follower) = self.follower.take()
         {
-            self.echo = follower;
-            self.following = true;
-            if std::env::var_os("V34_ECHO_TRACE").is_some() {
-                eprintln!("v34 echo[{:?}]: the echo moves; following it", self.phase2.role());
-            }
+            self.take_follower(follower);
+        }
+    }
+
+    /// Change to the canceller that follows drift.
+    fn take_follower(&mut self, follower: EchoCanceller) {
+        self.echo = follower;
+        self.following = true;
+        if std::env::var_os("V34_ECHO_TRACE").is_some() {
+            eprintln!("v34 echo[{:?}]: the echo moves at {:.1} ppm; following it", self.phase2.role(), self.echo.drift_ppm());
         }
     }
 
@@ -437,7 +498,11 @@ impl Modem {
     /// The furthest back a reflection is looked for, in samples.
     fn search_reach(&self) -> usize {
         let round_trip = self.phase2.round_trip().unwrap_or(0.0);
-        (round_trip.max(LEAST_SEARCH) * self.fs) as usize + self.far_taps()
+        // On a network line the echo is not always a round trip back: a
+        // jitter buffer on the way can have stepped since phase 2 measured
+        // it, as the echo steps in data.
+        let stepped = if round_trip >= training::NETWORK_ECHO { NETWORK_STEPPED } else { 0.0 };
+        ((round_trip.max(LEAST_SEARCH) + stepped) * self.fs) as usize + self.far_taps()
     }
 
     fn far_taps(&self) -> usize {

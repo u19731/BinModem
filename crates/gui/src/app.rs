@@ -12,6 +12,7 @@ use crate::engine::{Control, FFT_SIZE, SCOPE_LEN, SPECTRUM_BINS};
 use crate::live;
 use crate::net;
 use crate::scopes::{self, Waterfall};
+use crate::grade;
 use crate::theme;
 use crate::speed;
 use proxy::Route;
@@ -1158,7 +1159,7 @@ impl ScopeApp {
     ///
     /// Positions are what the rate lists, the ceilings and the default go by,
     /// so a new one goes on the end rather than where it might read best.
-    const CARRIERS: [(&'static str, &'static str); 22] = [
+    const CARRIERS: [(&'static str, &'static str); 23] = [
         ("B103", "Bell 103 - 300 bit/s"),
         ("V22B", "V.22bis - 1200 or 2400"),
         ("V32", "V.32 - 4800 or 9600"),
@@ -1228,6 +1229,10 @@ impl ScopeApp {
         (
             "V26T",
             "V.26 ter - 2400 or 1200 bit/s DPSK both ways at once on two wires, each end cancelling its own echo",
+        ),
+        (
+            "X2",
+            "x2 - U.S. Robotics' own 56k of 1997, from before V.90: up to 56000 down and V.34 up. Calling, this end dials as an x2 client; answering, it serves x2. A far end without x2 gets V.34. Mu-law lines only",
         ),
     ];
 
@@ -5458,9 +5463,10 @@ impl ScopeApp {
     /// A modulation and nothing else. The rate is the modem's to find: every
     /// one of these settles on the fastest the line will carry, and a ceiling
     /// set on purpose is in the Advanced window with the rest of AT+MS.
-    const MODES: [(usize, &'static str); 22] = [
+    const MODES: [(usize, &'static str); 23] = [
         (7, "V.92"),
         (5, "V.90"),
+        (22, "x2"),
         (4, "V.34"),
         (3, "V.32bis"),
         (2, "V.32"),
@@ -5982,7 +5988,7 @@ impl ScopeApp {
                     text.push_str(" · hot");
                     theme::warn()
                 } else if level < -70.0 {
-                    text.push_str(" · silent");
+                    text.push_str(if f.symbol_label == "T.38" { " · silent, as T.38 is" } else { " · silent" });
                     grey
                 } else {
                     theme::good()
@@ -6028,7 +6034,10 @@ impl ScopeApp {
 
                 // The demodulator: what it slices and how well.
                 let shown = f.symbols.len() + f.constellation.len();
-                if has_symbols {
+                if f.symbol_label == "T.38" {
+                    stage(ui, theme::good(), "Demodulator", "none: the fax is on T.38
+the page comes as packets, with no line signal".into());
+                } else if has_symbols {
                     // PCM's are levels and samples: there is no plane for
                     // them to be points on.
                     let pcm = f.symbol_label == "PCM";
@@ -6652,23 +6661,10 @@ impl ScopeApp {
             );
             return;
         }
-        egui::Grid::new("distant-rows")
-            .num_columns(2)
-            .spacing([10.0, 4.0])
-            .show(ui, |ui| {
-                for (key, value) in &self.frame.distant {
-                    ui.label(RichText::new(*key).monospace().small().color(dim));
-                    // Wrapped, because a list of modulations is longer than the
-                    // panel and truncating it would hide the interesting end.
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(value).monospace().small().color(bright),
-                        )
-                        .wrap(),
-                    );
-                    ui.end_row();
-                }
-            });
+        let font = egui::FontId::monospace(egui::TextStyle::Small.resolve(ui.style()).size);
+        // A row with graded figures has an edge stripe and a dot in the
+        // colour of its worst grade: blue, green, yellow, red.
+        grade::rows(ui, &self.frame.distant[..], &font, dim, bright);
     }
 
     /// Label for the symbol scope, as the modem itself reports it.
@@ -7530,7 +7526,10 @@ mod modulation_tests {
         assert_eq!(Modulation::rates(11), &[300, 1200]);
         assert_eq!(ScopeApp::CARRIERS[12].0, "B202");
         assert_eq!(Modulation::rates(12), &[1200]);
-        assert_eq!(ScopeApp::CARRIERS.len(), 22);
+        assert_eq!(ScopeApp::CARRIERS.len(), 23);
+        assert_eq!(ScopeApp::CARRIERS[22].0, "X2");
+        // x2's upstream is V.34's, and so are its rates.
+        assert_eq!(Modulation::rates(22), Modulation::rates(4));
         assert_eq!(ScopeApp::CARRIERS[14].0, "HST96");
         assert_eq!(Modulation::rates(14), &[9600]);
         assert_eq!(ScopeApp::CARRIERS[15].0, "V33");

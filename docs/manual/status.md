@@ -119,8 +119,9 @@ steps higher. To send Type 0 MPs with no coefficients, set
 
 The 200 bit/s auxiliary channel (V.34 8.3) works. Each data frame carries W
 auxiliary bits in the place of I1 of the first group, as AMP gives. The
-auxiliary bits are not scrambled. Our MP enables the channel by default
-(`ATS75=1`). The channel is on only when the MPs of both ends enable it. The
+auxiliary bits are not scrambled. Our MP enables the channel only with
+`ATS75=1`: the default is off, because one server modem did not answer V.42
+with the bit on. The channel is on only when the MPs of both ends enable it. The
 modem control of V.34 Annex A is not done.
 
 Two BinModems use the channel for link reports. Each end tells the other end
@@ -250,6 +251,9 @@ The V.26 family uses four-phase DPSK at 1200 baud on 1800 Hz:
 - `V26T`: V.26 ter at 2400 or 1200 bit/s, in both directions on two wires.
   Each end cancels its own echo with the canceller of V.32 and V.34. The
   operating sequence of 6.3 selects the rate and trains the cancellers.
+  Over a SIP line the round trip is about 700 ms. The calling end trains its
+  canceller only after the zeros of the answering end stop, and V.42 waits
+  one round trip longer. Two BinModems connect over SIP with V.42.
 
 The receiver of the V.26 family has no training sequence. Its equaliser
 starts blind and then follows its decisions. It accepts a carrier 7 Hz off,
@@ -289,7 +293,7 @@ V.26 and V.26 ter. `V26`, `V26ALTB` and `V26T` are our own names.
 
 ## x2 client
 
-BinModem dials a U.S. Robotics x2 server with `ATS70=2`. See
+BinModem dials a U.S. Robotics x2 server with `AT+MS=X2` or `ATS70=2`. See
 [x2.md](x2.md). The tests connect it to the BinModem x2 server over the
 simulated G.711 network. It has not met a real x2 server.
 
@@ -347,11 +351,11 @@ and one table.
 | **Negotiation** | V.8 CM/JM/CI/CJ and ANSam. The V.25 answer tone is told apart from ANSam |
 | **Error control** | V.42 LAPM: detection, HDLC, XID, REJ/SREJ, mod-128. MNP classes 2 to 4, the alternative procedure of V.42 Annex A (10/96 edition), on V.22, V.22bis, V.32, V.32bis and V.34. See [MNP](#mnp) |
 | **Compression** | V.44 (LZJH) and V.42bis (BTLZ), both offered in one XID, and the far end selects one. V.42bis is also followed in band. MNP class 5 on MNP and HST links |
-| **Commands** | V.250 AT: `+MS` (with the receive rates), `+ES` (with 4, the alternative protocol), `+DS`, `+DS44`, `+ER` (with `ALT`), `+DR`, `+PMH`, `+PMHT`, `+PMHR`, `+PMHF`, S-registers (S70: x2 as a server and as a client, S75: V.34 auxiliary channel, S76: V.34 automatic link actions, our own), `+++`. From the modems before V.250: `\N0` to `\N4`, `&Q0`, `&Q5`, `&Q6`, `%C0` to `%C3`. Our own: `+MNP` |
+| **Commands** | V.250 AT: `+MS` (with the receive rates, and `X2` for x2), `+ES` (with 4, the alternative protocol), `+DS`, `+DS44`, `+ER` (with `ALT`), `+DR`, `+PMH`, `+PMHT`, `+PMHR`, `+PMHF`, S-registers (S70: x2 beside V.90 as a server and as a client, S75: V.34 auxiliary channel, S76: V.34 automatic link actions, our own), `+++`. From the modems before V.250: `\N0` to `\N4`, `&Q0`, `&Q5`, `&Q6`, `%C0` to `%C3`. Our own: `+MNP` |
 | **Terminal** | ANSI/CP437 with mouse reports. Telnet (RFC 854) lets you use the terminal alone |
 | **Settings** | kept between runs, so the modem starts again in the state in which you left it |
 | **Files** | ZMODEM send and receive |
-| **Fax** | T.30 group 3, send and receive. V.17 (7200 to 14 400), V.29 (4800/7200/9600) and V.27 ter (2400/4800). Super G3: V.8, then T.30 Annex F on the half-duplex mode of V.34 at up to 33 600. T.4 Modified Huffman and Modified READ, T.6 MMR, T.85 JBIG. Greyscale and colour pages as JPEG (T.4 Annex E), send and receive. T.30 Annex A error correction mode. Any number of pages in a call, each drawn as it arrives. A PDF is sent one page to a sheet at its printed size. The received pages are saved as a PDF |
+| **Fax** | T.30 group 3, send and receive. V.17 (7200 to 14 400), V.29 (4800/7200/9600) and V.27 ter (2400/4800). Super G3: V.8, then T.30 Annex F on the half-duplex mode of V.34 at up to 33 600. T.4 Modified Huffman and Modified READ, T.6 MMR, T.85 JBIG. Greyscale and colour pages as JPEG (T.4 Annex E), send and receive. T.30 Annex A error correction mode. Any number of pages in a call, each drawn as it arrives. A PDF is sent one page to a sheet at its printed size. The received pages are saved as a PDF. On a SIP call, T.38 over UDPTL (1998 and 2002 ASN.1, redundancy and FEC), by re-INVITE from audio in either direction |
 | **Network** | PPP (RFC 1661/1662) with LCP, PAP and CHAP, and IPCP, Van Jacobson header compression (RFC 1144), and a ping over it. A dial-in login prompt, and a login script for calls that BinModem places |
 | **Internet** | our own TCP (RFC 9293) and an HTTP/HTTPS proxy (RFC 9112): pages directly to the internet through a provider, or through a far BinModem that has it |
 | **Line** | full-duplex sound card, or a WAV to replay |

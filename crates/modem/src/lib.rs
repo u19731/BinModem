@@ -402,7 +402,8 @@ impl Pump {
     /// How long the line takes there and back, where the start-up measured it.
     ///
     /// V.32 does in 5.4's counter/timer and V.34 in phase 2's ranging, both
-    /// before a bit of data has crossed. V.22bis and Bell 103 have nothing to
+    /// before a bit of data has crossed, and V.26 ter in its echo
+    /// cancellation sequence. V.22bis and Bell 103 have nothing to
     /// measure it with.
     fn round_trip_ms(&self) -> Option<u32> {
         match self {
@@ -415,7 +416,8 @@ impl Pump {
             Self::V22bis(m) => m.round_trip().map(|s| (s * 1000.0).round() as u32),
             // A leased circuit has no round trip that anything measures.
             Self::Bell103(_) | Self::Bell212(_) | Self::Bell202(_) | Self::V33(_) => None,
-            Self::V23(_) | Self::V26(_) | Self::V26ter(_) => None,
+            Self::V26ter(m) => m.round_trip().map(|s| (s * 1000.0).round() as u32),
+            Self::V23(_) | Self::V26(_) => None,
         }
     }
 
@@ -567,7 +569,11 @@ impl Pump {
             Self::V90(m) => m.v34().constellation_point(),
             // Upstream is V.34's, and that is what this end reads.
             Self::V90Server(m) => m.modem().constellation_point(),
-            Self::X2(m) => m.v34().and_then(|v| v.constellation_point()),
+            // Downstream is PCM, as V.90's: each sample against the next.
+            Self::X2(m) => match m.x2() {
+                Some(x) => x.pair(),
+                None => m.v34().and_then(|v| v.constellation_point()),
+            },
             Self::V91(_) => None,
             Self::Bell212(m) => m.constellation_point(),
             Self::V33(m) => Some(m.constellation_point()),
@@ -687,7 +693,10 @@ impl Pump {
             Self::V90(m) => m.v34().constellation_size().unwrap_or(2),
             Self::V90Server(m) => m.modem().constellation_size().unwrap_or(2),
             Self::V33(m) => m.constellation_size(),
-            Self::X2(m) => m.v34().and_then(|v| v.constellation_size()).unwrap_or(2),
+            Self::X2(m) => match m.x2() {
+                Some(x) => x.points(),
+                None => m.v34().and_then(|v| v.constellation_size()).unwrap_or(2),
+            },
             Self::V91(_) => 2,
         }
     }
@@ -2051,6 +2060,7 @@ impl Modem {
             None => match self.at.modulation.carrier.as_str() {
                 "V34" => "V.34",
                 "V91" => "V.91",
+                "X2" => "x2",
                 "V32B" => "V.32bis",
                 "V32" => "V.32",
                 "B103" => "Bell 103",
@@ -2632,26 +2642,24 @@ impl Modem {
     /// of samples stepped; a sound card never calls it and loses nothing.
     /// What the digital modem says of itself in INFO0d, in the law the
     /// line is in.
-    /// Whether this end offers U.S. Robotics x2: S70 set, answering as a
-    /// V.90 or V.92 server, on a mu-law line (x2 has no A-law).
+    /// Whether this end offers U.S. Robotics x2: answering with `+MS=X2`, or
+    /// with S70 set as a V.90 or V.92 server, on a mu-law line (x2 has no
+    /// A-law).
     fn serves_x2(&self) -> bool {
-        self.x2()
-            && self.role == Role::Answering
-            && self.pcm_end == Role::Answering
-            && matches!(self.ordinary_carrier(), "V90" | "V92")
-            && !self.network_a_law
+        let carrier = self.ordinary_carrier();
+        let by_s70 = self.x2() && self.pcm_end == Role::Answering && matches!(carrier, "V90" | "V92");
+        (carrier == "X2" || by_s70) && self.role == Role::Answering && !self.network_a_law
     }
 
-    /// Whether this end dials as a U.S. Robotics x2 client: S70 bit 1 set,
-    /// calling with `+MS=V34`, `V90` or `V92`, on a mu-law line. V.8 then
-    /// offers V.34 and no PCM, as a Courier without its V.90 upgrade does,
-    /// and phase 2 sends the x2 marker to a server whose INFO0a shows x2.
-    /// Any other answerer gets V.34.
+    /// Whether this end dials as a U.S. Robotics x2 client: calling with
+    /// `+MS=X2`, or with S70 bit 1 set and `+MS=V34`, `V90` or `V92`, on a
+    /// mu-law line. V.8 then offers V.34 and no PCM, as a Courier without
+    /// its V.90 upgrade does, and phase 2 sends the x2 marker to a server
+    /// whose INFO0a shows x2. Any other answerer gets V.34.
     fn dials_x2(&self) -> bool {
-        self.x2_client()
-            && self.role == Role::Calling
-            && matches!(self.ordinary_carrier(), "V34" | "V90" | "V92")
-            && !self.network_a_law
+        let carrier = self.ordinary_carrier();
+        let by_s70 = self.x2_client() && matches!(carrier, "V34" | "V90" | "V92");
+        (carrier == "X2" || by_s70) && self.role == Role::Calling && !self.network_a_law
     }
 
     /// S70 as a number: bit 0 serves x2, bit 1 dials as an x2 client.
@@ -4432,7 +4440,7 @@ impl Modem {
             // without V.34 picks one of those, and the call goes ahead on it.
             // V.90 rides on V.34's bit, with the PCM category beside it, and
             // V.92 on V.90's: there is no separate V.8 code for it.
-            "V34" | "V90" | "V92" | "V91" => Some(Modulation::V34Duplex),
+            "V34" | "V90" | "V92" | "V91" | "X2" => Some(Modulation::V34Duplex),
             // V.8 does have a bit for V.21 (Table 4). But this modem's V.21
             // answers with V.25's tone, as a V.21 modem does, rather than
             // ANSam, and nothing after V.8 has been taught to skip it.
@@ -4519,6 +4527,40 @@ impl Modem {
         self.fax.as_ref().or(self.fax_result.as_ref())
     }
 
+    /// Join a fax call to a SIP line's T.38 (T.38 Annex D). Called once round
+    /// the line loop, beside the samples.
+    ///
+    /// It tells the line whether a far end's change to T.38 may be accepted,
+    /// asks for one when the fax call has heard fax tones, and once the line
+    /// is on T.38 passes the IFP packets both ways. The samples go on as
+    /// before: on T.38 the line hands over silence by the clock, and the fax
+    /// call keeps T.30's timers by it.
+    pub fn serve_t38(&mut self, line: &sip::Line) {
+        let Some(fax) = self.fax.as_mut() else {
+            line.set_fax(false);
+            return;
+        };
+        line.set_fax(fax.t38_possible() || fax.on_t38());
+        match line.t38() {
+            None => {
+                if fax.t38_wanted() {
+                    line.want_t38();
+                }
+            }
+            Some(session) => {
+                if !fax.on_t38() {
+                    fax.start_t38(session.version);
+                }
+                for packet in line.receive_ifp() {
+                    fax.give_ifp(&packet);
+                }
+            }
+        }
+        for packet in fax.take_ifp() {
+            line.send_ifp(&packet);
+        }
+    }
+
     /// A page a fax call received, with its number in the call, handed over
     /// once and then gone.
     pub fn take_received_page(&mut self) -> Option<(usize, fax::page::Page)> {
@@ -4567,10 +4609,10 @@ impl Modem {
             transparent: true,
             v42: self.want_error_control && !self.mnp_only(),
             v42bis: self.want_error_control && !self.mnp_only() && self.at.compression.wanted(),
-            v34: at_least(&["V34", "V90", "V92", "V91"]),
-            v32bis: at_least(&["V32B", "V34", "V90", "V92"]),
-            v32: at_least(&["V32", "V32B", "V34", "V90", "V92"]),
-            v22bis: at_least(&["V22B", "V32", "V32B", "V34", "V90", "V92"]),
+            v34: at_least(&["V34", "V90", "V92", "V91", "X2"]),
+            v32bis: at_least(&["V32B", "V34", "V90", "V92", "X2"]),
+            v32: at_least(&["V32", "V32B", "V34", "V90", "V92", "X2"]),
+            v22bis: at_least(&["V22B", "V32", "V32B", "V34", "V90", "V92", "X2"]),
             v90_analogue: pcm("V90") && !server,
             v90_digital: pcm("V90") && server,
             v92_analogue: pcm("V92") && !server,
@@ -4868,7 +4910,7 @@ impl Modem {
             // whose far end answered with a plain ANS on to V.32bis's own
             // start-up, and so does a V.8 that was turned off.
             _ => match self.ordinary_carrier() {
-                "V34" | "V90" | "V92" | "V91" => "V32B".to_owned(),
+                "V34" | "V90" | "V92" | "V91" | "X2" => "V32B".to_owned(),
                 other => other.to_owned(),
             },
         } };

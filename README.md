@@ -23,14 +23,14 @@ trunk.
 
 | Function | Summary |
 |---|---|
-| **Modulations** | Bell 103, Bell 212A, Bell 202, V.21, V.22, V.22bis, V.23, V.26, V.26 bis, V.26 ter, V.32, V.32bis, V.33 (four-wire), V.34 (4800 to 33600), V.90 analogue and digital modems (28000 to 56000 PCM down), U.S. Robotics x2 as a server |
+| **Modulations** | Bell 103, Bell 212A, Bell 202, V.21, V.22, V.22bis, V.23, V.26, V.26 bis, V.26 ter, V.32, V.32bis, V.33 (four-wire), V.34 (4800 to 33600), V.90 analogue and digital modems (28000 to 56000 PCM down), V.92 with quick connect and modem-on-hold, V.91, U.S. Robotics x2 as a server and as a client, U.S. Robotics HST (7200 to 16 800) |
 | **Negotiation** | V.8 and ANSam, and the V.25 answer tone |
-| **Error control** | V.42 LAPM |
-| **Compression** | V.44 (LZJH) and V.42bis (BTLZ) |
+| **Error control** | V.42 LAPM, and MNP classes 2 to 4 (the alternative procedure of V.42) |
+| **Compression** | V.44 (LZJH), V.42bis (BTLZ) and MNP class 5 |
 | **Commands** | V.250 AT commands and S-registers |
 | **Terminal** | ANSI/CP437 with mouse reports, and telnet (RFC 854) |
 | **Files** | ZMODEM send and receive |
-| **Fax** | T.30 group 3, send and receive: V.17, V.29, V.27 ter and Super G3 at up to 33 600. Colour and greyscale pages |
+| **Fax** | T.30 group 3, send and receive: V.17, V.29, V.27 ter and Super G3 at up to 33 600. Colour and greyscale pages. T.38 on a SIP line |
 | **Network** | PPP with LCP, PAP, CHAP and IPCP, a dial-in login prompt and a login script |
 | **Internet** | our own TCP (RFC 9293) and an HTTP/HTTPS proxy (RFC 9112) |
 | **SIP** | our own SIP caller (RFC 3261, 3550 and 4566) and a dialler |
@@ -101,7 +101,7 @@ follow it. The session that it carried comes out as text.
 | [docs/usage.md](docs/usage.md) | The AT interface, the live-line setup, ZMODEM, the telnet terminal and every flag |
 | [docs/manual/status.md](docs/manual/status.md) | What works: real calls, V.32bis, V.34, V.90 and the full table of functions |
 | [docs/manual/x2.md](docs/manual/x2.md) | U.S. Robotics x2 as a server, and the test with the Courier firmware |
-| [docs/manual/fax.md](docs/manual/fax.md) | Fax: V.29, V.27 ter, V.17, Super G3, error correction mode and colour |
+| [docs/manual/fax.md](docs/manual/fax.md) | Fax: V.29, V.27 ter, V.17, Super G3, error correction mode, colour and T.38 |
 | [docs/manual/network.md](docs/manual/network.md) | PPP, web pages through the proxy, the dial-in server and our own TCP |
 | [docs/manual/window-and-sip.md](docs/manual/window-and-sip.md) | The window and its scopes, the SIP caller and the dialler |
 | [docs/manual/review.md](docs/manual/review.md) | How to read a recording of a call between other parties |
@@ -123,7 +123,8 @@ follow it. The session that it carried comes out as text.
 These items are not complete:
 
 - **x2** has not met a real x2 modem yet.
-- **T.38** is not there yet.
+- **T.38** works between two BinModem ends. It has not met a real T.38
+  gateway or ATA yet.
 - **V.33** has not met a real V.33 modem or a real leased circuit yet.
 - **V.32terbo** is not there: no published document gives its signal.
 
