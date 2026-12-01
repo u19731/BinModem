@@ -49,7 +49,7 @@ jobs:
           "YY_THUNKS_OBJ=$($obj.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "Using YY-Thunks object: $($obj.FullName)"
 
-      - name: Build Win2K Shim Object
+      - name: Build Win2K Shim Object and Patched kernel32.lib
         shell: pwsh
         run: |
           @'
@@ -60,9 +60,6 @@ jobs:
           #ifndef ARRAYSIZE
           #define ARRAYSIZE(a) (sizeof(a) / sizeof((a)[0]))
           #endif
-
-          #pragma comment(linker, "/ALTERNATENAME:_GetVolumePathNamesForVolumeNameW@16=_Shim_GetVolumePathNamesForVolumeNameW@16")
-          #pragma comment(linker, "/ALTERNATENAME:_RtlCaptureContext@4=_Shim_RtlCaptureContext@4")
 
           static BOOL WideStringsEqualInsensitive(LPCWSTR a, LPCWSTR b)
           {
@@ -211,18 +208,52 @@ jobs:
             throw "VsDevCmd.bat not found."
           }
 
-          cmd /c "`"$($vsDevCmd.FullName)`" -arch=x86 -host_arch=x64 && cl.exe /nologo /c /O2 /Gy /Gs100000 win2k_shim.c /Fowin2k_shim.obj"
-          if ($LASTEXITCODE -ne 0) {
-            throw "Failed to compile win2k_shim.obj"
+          $origKernel32 = Get-ChildItem "C:\Program Files (x86)\Windows Kits" -Recurse -Filter "kernel32.lib" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match "\\um\\x86\\" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $origKernel32) {
+            throw "x86 um\kernel32.lib not found."
           }
 
-          $shimObj = (Resolve-Path "win2k_shim.obj").Path
-          "WIN2K_SHIM_OBJ=$shimObj" | Out-File -FilePath $env:GITHUB_ENV -Append
-          Write-Host "Compiled shim object: $shimObj"
+          Copy-Item $origKernel32.FullName "kernel32_win2k.lib" -Force
+
+          cmd /c @"
+          call "$($vsDevCmd.FullName)" -arch=x86 -host_arch=x64 || exit /b 1
+          cl.exe /nologo /c /O2 /Gy /Gs100000 win2k_shim.c /Fowin2k_shim.obj || exit /b 1
+          lib.exe /nologo /remove:kernel32.dll /remove:kernel32.dll kernel32_win2k.lib >nul 2>&1
+          "@
+
+          # Find exact archive members in kernel32_win2k.lib defining those symbols and remove them
+          $extractDir = Join-Path (Get-Location) "k32_members"
+          New-Item -ItemType Directory -Force $extractDir | Out-Null
+          $members = & cmd /c "`"$($vsDevCmd.FullName)`" -arch=x86 -host_arch=x64 >nul && lib.exe /nologo /list kernel32_win2k.lib"
+          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter "dumpbin.exe" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match "Hostx64\\x86" } |
+            Select-Object -First 1
+
+          foreach ($m in $members) {
+            $mTrim = $m.Trim()
+            if (-not $mTrim) { continue }
+            $outObj = Join-Path $extractDir ([IO.Path]::GetFileName($mTrim) + "_" + [guid]::NewGuid().ToString("N") + ".obj")
+            & cmd /c "`"$($vsDevCmd.FullName)`" -arch=x86 -host_arch=x64 >nul && lib.exe /nologo /extract:`"$mTrim`" /out:`"$outObj`" kernel32_win2k.lib >nul"
+            if (Test-Path $outObj) {
+              $syms = & $dumpbin.FullName /symbols $outObj
+              if ($syms -match "GetVolumePathNamesForVolumeNameW|RtlCaptureContext") {
+                Write-Host "Removing member $mTrim from kernel32_win2k.lib"
+                & cmd /c "`"$($vsDevCmd.FullName)`" -arch=x86 -host_arch=x64 >nul && lib.exe /nologo /remove:`"$mTrim`" kernel32_win2k.lib >nul"
+              }
+              Remove-Item $outObj -Force -ErrorAction SilentlyContinue
+            }
+          }
+          Remove-Item $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+
+          "WIN2K_SHIM_OBJ=$((Resolve-Path 'win2k_shim.obj').Path)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "WIN2K_KERNEL32_LIB=$((Resolve-Path 'kernel32_win2k.lib').Path)" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Build
         env:
-          RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=${{ env.WIN2K_SHIM_OBJ }} -C link-arg=${{ env.YY_THUNKS_OBJ }} -C link-arg=/SUBSYSTEM:WINDOWS,5.01 -C link-arg=/DELAYLOAD:uxtheme.dll -C link-arg=delayimp.lib -C link-arg=/FORCE:MULTIPLE"
+          RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=${{ env.WIN2K_SHIM_OBJ }} -C link-arg=${{ env.YY_THUNKS_OBJ }} -C link-arg=/NODEFAULTLIB:kernel32.lib -C link-arg=${{ env.WIN2K_KERNEL32_LIB }} -C link-arg=/SUBSYSTEM:WINDOWS,5.01 -C link-arg=/DELAYLOAD:uxtheme.dll -C link-arg=delayimp.lib -C link-arg=/FORCE:MULTIPLE -C link-arg=/ALTERNATENAME:_GetVolumePathNamesForVolumeNameW@16=_Shim_GetVolumePathNamesForVolumeNameW@16 -C link-arg=/ALTERNATENAME:_RtlCaptureContext@4=_Shim_RtlCaptureContext@4"
         run: cargo build --release -p gui --target i686-pc-windows-msvc
 
       - name: Patch PE Subsystem Version to 5.00
