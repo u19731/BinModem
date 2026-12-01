@@ -24,7 +24,7 @@ pub use wide::Wide;
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 pub use winmm::{
-    AudioSink, CHANNELS, Channel, Duplex, Monitor, Wide, input_devices, listen, output_devices,
+    AudioSink, CHANNELS, Duplex, Monitor, Wide, input_devices, listen, output_devices,
 };
 
 /// The audio system devices are listed from and opened on.
