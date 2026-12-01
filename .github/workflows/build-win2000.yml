@@ -218,30 +218,32 @@ jobs:
 
           Copy-Item $origKernel32.FullName "kernel32_win2k.lib" -Force
 
-          cmd /c @"
-          call "$($vsDevCmd.FullName)" -arch=x86 -host_arch=x64 || exit /b 1
-          cl.exe /nologo /c /O2 /Gy /Gs100000 win2k_shim.c /Fowin2k_shim.obj || exit /b 1
-          lib.exe /nologo /remove:kernel32.dll /remove:kernel32.dll kernel32_win2k.lib >nul 2>&1
-          "@
-
-          # Find exact archive members in kernel32_win2k.lib defining those symbols and remove them
           $extractDir = Join-Path (Get-Location) "k32_members"
           New-Item -ItemType Directory -Force $extractDir | Out-Null
-          $members = & cmd /c "`"$($vsDevCmd.FullName)`" -arch=x86 -host_arch=x64 >nul && lib.exe /nologo /list kernel32_win2k.lib"
-          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter "dumpbin.exe" -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match "Hostx64\\x86" } |
-            Select-Object -First 1
 
-          foreach ($m in $members) {
-            $mTrim = $m.Trim()
-            if (-not $mTrim) { continue }
+          # Compile shim and list members once using a single VsDevCmd initialization
+          $envDump = & cmd /c "`"$($vsDevCmd.FullName)`" -arch=x86 -host_arch=x64 >nul && cl.exe /nologo /c /O2 /Gy /Gs100000 win2k_shim.c /Fowin2k_shim.obj && lib.exe /nologo /list kernel32_win2k.lib && set"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to compile win2k_shim.obj or list kernel32_win2k.lib"
+          }
+
+          $members = @()
+          foreach ($line in $envDump) {
+            if ($line -match "^([^=]+)=(.*)$") {
+              [Environment]::SetEnvironmentVariable($matches[1], $matches[2], "Process")
+            } elseif ($line.Trim()) {
+              $members += $line.Trim()
+            }
+          }
+
+          foreach ($mTrim in $members) {
             $outObj = Join-Path $extractDir ([IO.Path]::GetFileName($mTrim) + "_" + [guid]::NewGuid().ToString("N") + ".obj")
-            & cmd /c "`"$($vsDevCmd.FullName)`" -arch=x86 -host_arch=x64 >nul && lib.exe /nologo /extract:`"$mTrim`" /out:`"$outObj`" kernel32_win2k.lib >nul"
+            & lib.exe /nologo /extract:"$mTrim" /out:"$outObj" kernel32_win2k.lib | Out-Null
             if (Test-Path $outObj) {
-              $syms = & $dumpbin.FullName /symbols $outObj
+              $syms = & dumpbin.exe /symbols $outObj
               if ($syms -match "GetVolumePathNamesForVolumeNameW|RtlCaptureContext") {
                 Write-Host "Removing member $mTrim from kernel32_win2k.lib"
-                & cmd /c "`"$($vsDevCmd.FullName)`" -arch=x86 -host_arch=x64 >nul && lib.exe /nologo /remove:`"$mTrim`" kernel32_win2k.lib >nul"
+                & lib.exe /nologo /remove:"$mTrim" kernel32_win2k.lib | Out-Null
               }
               Remove-Item $outObj -Force -ErrorAction SilentlyContinue
             }
