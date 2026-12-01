@@ -1,3 +1,5 @@
+#![cfg(not(all(target_os = "windows", target_arch = "x86")))]
+
 //! A sound card used for all it has: both channels, at its own rate.
 //!
 //! [`crate::Duplex`] makes a sound card look like a telephone line: one
