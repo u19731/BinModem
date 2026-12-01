@@ -207,16 +207,16 @@ jobs:
           .model flat, stdcall
           option casemap:none
 
-          EXTERN _Shim_GetVolumePathNamesForVolumeNameW@16 : PROC
-          EXTERN _Shim_RtlCaptureContext@4 : PROC
+          EXTERN Shim_GetVolumePathNamesForVolumeNameW@16 : PROC
+          EXTERN Shim_RtlCaptureContext@4 : PROC
 
-          PUBLIC __imp__GetVolumePathNamesForVolumeNameW@16
-          PUBLIC __imp__RtlCaptureContext@4
+          PUBLIC _imp__GetVolumePathNamesForVolumeNameW@16
+          PUBLIC _imp__RtlCaptureContext@4
 
           .const
           ALIGN 4
-          __imp__GetVolumePathNamesForVolumeNameW@16 DWORD _Shim_GetVolumePathNamesForVolumeNameW@16
-          __imp__RtlCaptureContext@4 DWORD _Shim_RtlCaptureContext@4
+          _imp__GetVolumePathNamesForVolumeNameW@16 DWORD Shim_GetVolumePathNamesForVolumeNameW@16
+          _imp__RtlCaptureContext@4 DWORD Shim_RtlCaptureContext@4
 
           END
           '@ | Set-Content -Encoding ascii win2k_imp.asm
