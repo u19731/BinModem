@@ -61,6 +61,9 @@ jobs:
           #define ARRAYSIZE(a) (sizeof(a) / sizeof((a)[0]))
           #endif
 
+          #pragma comment(linker, "/ALTERNATENAME:_GetVolumePathNamesForVolumeNameW@16=_Shim_GetVolumePathNamesForVolumeNameW@16")
+          #pragma comment(linker, "/ALTERNATENAME:_RtlCaptureContext@4=_Shim_RtlCaptureContext@4")
+
           static BOOL WideStringsEqualInsensitive(LPCWSTR a, LPCWSTR b)
           {
               if (!a || !b) return FALSE;
@@ -76,7 +79,7 @@ jobs:
               return (*a == L'\0' && *b == L'\0');
           }
 
-          static BOOL WINAPI Shim_GetVolumePathNamesForVolumeNameW(
+          BOOL WINAPI Shim_GetVolumePathNamesForVolumeNameW(
               LPCWSTR lpszVolumeName,
               LPWCH lpszVolumePathNames,
               DWORD cchBufferLength,
@@ -141,7 +144,7 @@ jobs:
               return TRUE;
           }
 
-          static VOID NTAPI Shim_RtlCaptureContext(PCONTEXT ContextRecord)
+          VOID NTAPI Shim_RtlCaptureContext(PCONTEXT ContextRecord)
           {
               DWORD val_eax = 0, val_ebx = 0, val_ecx = 0, val_edx = 0;
               DWORD val_esi = 0, val_edi = 0, val_ebp = 0, val_esp = 0, val_eip = 0;
@@ -200,12 +203,6 @@ jobs:
               ContextRecord->Esp = val_esp;
               ContextRecord->SegSs = seg_ss;
           }
-
-          BOOL (WINAPI * const _imp__GetVolumePathNamesForVolumeNameW@16)(
-              LPCWSTR, LPWCH, DWORD, PDWORD) = Shim_GetVolumePathNamesForVolumeNameW;
-
-          VOID (NTAPI * const _imp__RtlCaptureContext@4)(
-              PCONTEXT) = Shim_RtlCaptureContext;
           '@ | Set-Content -Encoding ascii win2k_shim.c
 
           $vsDevCmd = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter "VsDevCmd.bat" -ErrorAction SilentlyContinue |
