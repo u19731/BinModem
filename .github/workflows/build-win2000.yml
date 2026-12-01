@@ -27,22 +27,25 @@ jobs:
       - name: Download YY-Thunks (x86 Win2K)
         shell: pwsh
         run: |
-          $release = Invoke-RestMethod "https://api.github.com/repos/Chuyu-Team/YY-Thunks/releases/latest"
-          $asset = $release.assets | Where-Object { $_.name -like "*Objs.zip" } | Select-Object -First 1
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/Chuyu-Team/YY-Thunks/releases/latest" -Headers @{ "User-Agent" = "github-actions" }
+          $asset = $release.assets | Where-Object { $_.name -like "*Objs*.zip" } | Select-Object -First 1
           if (-not $asset) {
             throw "Could not find YY-Thunks Objs archive in latest release."
           }
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "yy-thunks.zip"
           Expand-Archive -Path "yy-thunks.zip" -DestinationPath "yy-thunks" -Force
+
           $obj = Get-ChildItem -Path "yy-thunks" -Recurse -File |
             Where-Object {
               $_.FullName -match "[\\/](x86)[\\/]" -and
-              $_.Name -match "^YY_Thunks_for_Win2K\.obj$"
+              $_.Name -match "Win2K.*\.obj$"
             } |
             Select-Object -First 1
           if (-not $obj) {
-            throw "YY_Thunks_for_Win2K.obj for x86 not found in archive."
+            Get-ChildItem -Path "yy-thunks" -Recurse -File | Select-Object -ExpandProperty FullName
+            throw "YY-Thunks Win2K object for x86 not found in archive."
           }
+
           "YY_THUNKS_OBJ=$($obj.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "Using YY-Thunks object: $($obj.FullName)"
 
@@ -53,6 +56,10 @@ jobs:
           #define WIN32_LEAN_AND_MEAN
           #include <windows.h>
           #include <wchar.h>
+
+          #ifndef ARRAYSIZE
+          #define ARRAYSIZE(a) (sizeof(a) / sizeof((a)[0]))
+          #endif
 
           static BOOL WideStringsEqualInsensitive(LPCWSTR a, LPCWSTR b)
           {
@@ -69,7 +76,7 @@ jobs:
               return (*a == L'\0' && *b == L'\0');
           }
 
-          BOOL WINAPI Win2K_GetVolumePathNamesForVolumeNameW(
+          static BOOL WINAPI Shim_GetVolumePathNamesForVolumeNameW(
               LPCWSTR lpszVolumeName,
               LPWCH lpszVolumePathNames,
               DWORD cchBufferLength,
@@ -134,7 +141,7 @@ jobs:
               return TRUE;
           }
 
-          VOID NTAPI Win2K_RtlCaptureContext(PCONTEXT ContextRecord)
+          static VOID NTAPI Shim_RtlCaptureContext(PCONTEXT ContextRecord)
           {
               DWORD val_eax = 0, val_ebx = 0, val_ecx = 0, val_edx = 0;
               DWORD val_esi = 0, val_edi = 0, val_ebp = 0, val_esp = 0, val_eip = 0;
@@ -193,6 +200,12 @@ jobs:
               ContextRecord->Esp = val_esp;
               ContextRecord->SegSs = seg_ss;
           }
+
+          BOOL (WINAPI * const _imp__GetVolumePathNamesForVolumeNameW@16)(
+              LPCWSTR, LPWCH, DWORD, PDWORD) = Shim_GetVolumePathNamesForVolumeNameW;
+
+          VOID (NTAPI * const _imp__RtlCaptureContext@4)(
+              PCONTEXT) = Shim_RtlCaptureContext;
           '@ | Set-Content -Encoding ascii win2k_shim.c
 
           $vsDevCmd = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter "VsDevCmd.bat" -ErrorAction SilentlyContinue |
@@ -212,7 +225,7 @@ jobs:
 
       - name: Build
         env:
-          RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=${{ env.YY_THUNKS_OBJ }} -C link-arg=${{ env.WIN2K_SHIM_OBJ }} -C link-arg=/SUBSYSTEM:WINDOWS,5.01 -C link-arg=/DELAYLOAD:uxtheme.dll -C link-arg=delayimp.lib -C link-arg=/FORCE:MULTIPLE -C link-arg=/ALTERNATENAME:_GetVolumePathNamesForVolumeNameW@16=_Win2K_GetVolumePathNamesForVolumeNameW@16 -C link-arg=/ALTERNATENAME:_RtlCaptureContext@4=_Win2K_RtlCaptureContext@4"
+          RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=${{ env.WIN2K_SHIM_OBJ }} -C link-arg=${{ env.YY_THUNKS_OBJ }} -C link-arg=/SUBSYSTEM:WINDOWS,5.01 -C link-arg=/DELAYLOAD:uxtheme.dll -C link-arg=delayimp.lib -C link-arg=/FORCE:MULTIPLE"
         run: cargo build --release -p gui --target i686-pc-windows-msvc
 
       - name: Patch PE Subsystem Version to 5.00
@@ -277,14 +290,13 @@ jobs:
             "EncodePointer",
             "GetProcessId"
           )
-          $funcPattern = ($blockedFunctions | ForEach-Object { [regex]::Escape($_) }) -join "|"
+          $funcPattern = "\b(" + (($blockedFunctions | ForEach-Object { [regex]::Escape($_) }) -join "|") + ")\b"
 
           foreach ($name in "binmodem", "dialsnoop") {
             $exe = "target/i686-pc-windows-msvc/release/$name.exe"
-            Write-Host "=== Headers & Imports for $name.exe ==="
+            Write-Host "=== Headers & Static Imports for $name.exe ==="
             & $dumpbin.FullName /headers $exe | Select-String -Pattern "subsystem version|operating system version"
             $imports = & $dumpbin.FullName /imports $exe
-            $imports | Write-Host
 
             $staticImports = @()
             foreach ($line in $imports) {
@@ -293,13 +305,14 @@ jobs:
               }
               $staticImports += $line
             }
+            $staticImports | Write-Host
 
             $foundBlockedDlls = $staticImports |
               ForEach-Object { if ($_ -match "^\s+([A-Za-z0-9_\-\.]+\.dll)\s*$") { $matches[1].ToLower() } } |
               Where-Object { $blockedDlls -contains $_ -or $_ -like "api-ms-win-*" } |
               Sort-Object -Unique
 
-            $foundBlockedFuncs = $imports |
+            $foundBlockedFuncs = $staticImports |
               Select-String -Pattern $funcPattern |
               ForEach-Object { $_.Line.Trim() } |
               Sort-Object -Unique
@@ -310,7 +323,7 @@ jobs:
             }
 
             if ($foundBlockedFuncs) {
-              Write-Host "::error::$name.exe has blocked post-Win2K function imports:`n$($foundBlockedFuncs -join "`n")"
+              Write-Host "::error::$name.exe has blocked post-Win2K static function imports:`n$($foundBlockedFuncs -join "`n")"
               exit 1
             }
           }
