@@ -58,6 +58,7 @@ The terminal in the window is the DTE of the modem.
 
 - Type `AT` and it answers `OK`.
 - `AT+MS=B103`, `V21`, `V22B` or `V32` selects the modulation.
+- `AT+MS=V32T` selects V.32terbo: V.32bis with 16 800 and 19 200 added.
 - `ATD` originates.
 - `ATA` answers.
 - `+++` escapes back to command state.
@@ -142,6 +143,18 @@ half duplex.
 `AT+MS=X2` is U.S. Robotics x2. A calling end dials as an x2 client, and an
 answering end serves x2. A far end without x2 gets V.34. See
 [docs/manual/x2.md](manual/x2.md).
+
+### K56flex
+
+`ATS71=1` with `AT+MS=V90` or `V92` offers K56flex when answering, as an
+experimental option. A K56flex caller gets 32000 to 56000 down and V.34 up.
+Every other caller gets what it gets without.
+
+`ATS71=8` with `AT+MS=V34`, `V90` or `V92` dials as a K56flex client. A
+server that offers K56flex in V.8 bis gets K56flex. Any other server gets
+what it gets without. The window's **K56flex** tick sets both (`ATS71=9`).
+The **K56flex** mode (`AT+MS=K56`) does both too, whatever S71 says. See
+[docs/manual/k56flex.md](manual/k56flex.md).
 
 ### Negotiation and `AT+MS`
 
@@ -1082,6 +1095,47 @@ same conversation with compression off showed that thirty-six of the forty go.
 
 A far end that will not do it says so, and the link continues without it. The
 transcript also says that.
+
+#### A link that is slower than the line
+
+Error control (V.42) can hold a link below the rate of the modem. The cause
+is its window. The far end sends a set number of frames and then waits for an
+acknowledgement. The default is 15 frames of 128 octets, thus 1920 octets
+(V.42 9.2.3 and 9.2.4). The acknowledgement comes back one round trip later.
+
+On a telephone line the round trip is some tens of milliseconds, and the
+window is never the limit. On a call that goes as packets, the round trip can
+be 0.8 s. Then 1920 octets cross in each 0.8 s, at any modem rate. TCP cannot
+change this, because the limit is below TCP.
+
+BinModem asks for 63 frames of 256 octets. The two ends use the lower figures,
+so a far end that answers with the defaults keeps the defaults. Two BinModems
+agree the larger window, and the link between them fills the line.
+
+BinModem shows the limit when it is below the line rate:
+
+- The row **most carried** in the panel of the far modem gives the share of
+  the line, for example *36 % of the line: 2526 octets/s*.
+- The transcript says *ppp: error control holds this link to about 2526
+  octets/s* when a link starts.
+
+To remove the limit, call with no error control. Type `AT\N0` before you
+dial. `AT\N3` puts error control back.
+
+| The same 56000 bit/s call, round trip 0.76 s | Octets/s through an https download |
+|---|---|
+| V.42, 15 frames of 128 octets | 2333 |
+| No error control | 4894 |
+
+Without error control, the modem does not correct line errors and does not
+compress. PPP drops a damaged frame and TCP sends the segment again. In the
+measurement, two stops of 4 s each came in 165 s. Use error control for a
+terminal or a bulletin board, where no layer above repairs a damaged
+character.
+
+`BINMODEM_TCP_TRACE` names a file. BinModem then writes each TCP segment that
+crosses the link to that file, with the time in milliseconds. Use it to see
+how a far end fills the line.
 
 #### The path and the references
 

@@ -28,6 +28,7 @@ use datapump::bell103;
 use datapump::bell202;
 use datapump::bell212;
 use datapump::hst;
+use datapump::k56;
 use datapump::v21;
 use datapump::v22bis;
 use datapump::v23;
@@ -67,6 +68,10 @@ use ec::{Params, Role as EcRole, Stack};
 /// on, at either end; both have to have it for PCM to go up.
 /// The S-parameter that offers U.S. Robotics x2 (`at::registers`).
 const X2_REGISTER: u8 = 70;
+/// The S-parameter that offers K56flex (`at::registers`).
+const K56_REGISTER: u8 = 71;
+/// Seconds a K56flex server waits for CRd from the start of its CRe.
+const K56_PATIENCE: f64 = 2.0;
 
 /// The S-register that enables the V.34 auxiliary channel in this end's MP.
 const V34_AUXILIARY_REGISTER: u8 = 75;
@@ -249,6 +254,9 @@ enum Pump {
     /// U.S. Robotics x2's client, calling: V.34's phase 2, then x2 if the
     /// server's INFO0a says it is an x2 server, and V.34 to the end if not.
     X2(Box<x2::analogue::Line>),
+    /// The K56flex client, calling: V.34's phase 2 with INFO1c saying
+    /// K56flex, then K56flex if the server's INFO1a says it back.
+    K56(Box<k56::client::Line>),
     /// V.91: codewords both ways, both ends on a digital path.
     V91(Box<v91::line::Line>),
 }
@@ -299,6 +307,7 @@ impl Pump {
             Self::V90Server(m) => m.step(line),
             Self::V33(m) => m.step(line),
             Self::X2(m) => m.step(line),
+            Self::K56(m) => m.step(line),
             Self::V91(m) => m.step(line),
         }
     }
@@ -390,6 +399,12 @@ impl Pump {
                 x2::analogue::LineStatus::Retraining => Progress::Retraining,
                 x2::analogue::LineStatus::Failed(_) => Progress::Failed,
             },
+            Self::K56(m) => match m.status() {
+                k56::client::LineStatus::Running => Progress::Negotiating,
+                k56::client::LineStatus::Connected { receive, transmit } => Progress::Connected { receive, transmit },
+                k56::client::LineStatus::Retraining => Progress::Retraining,
+                k56::client::LineStatus::Failed(_) => Progress::Failed,
+            },
             Self::V91(m) => match m.status() {
                 v91::modem::Status::Running => Progress::Negotiating,
                 v91::modem::Status::Connected { receive, transmit, .. } => Progress::Connected { receive, transmit },
@@ -412,6 +427,7 @@ impl Pump {
             Self::V90(m) => m.round_trip().map(|s| (s * 1000.0).round() as u32),
             Self::V90Server(m) => m.modem().round_trip().map(|s| (s * 1000.0).round() as u32),
             Self::X2(m) => m.round_trip().map(|s| (s * 1000.0).round() as u32),
+            Self::K56(m) => m.round_trip().map(|s| (s * 1000.0).round() as u32),
             Self::V91(_) => None,
             Self::V22bis(m) => m.round_trip().map(|s| (s * 1000.0).round() as u32),
             // A leased circuit has no round trip that anything measures.
@@ -442,6 +458,7 @@ impl Pump {
             Self::V90Server(m) => m.modem().carrier(),
             Self::V33(m) => m.carrier(),
             Self::X2(m) => m.carrier(),
+            Self::K56(m) => m.carrier(),
             Self::V91(m) => !matches!(m.status(), v91::modem::Status::Failed(_) | v91::modem::Status::ClearedDown),
         }
     }
@@ -461,6 +478,7 @@ impl Pump {
             Self::V90Server(m) => m.modem_mut().take_bits(),
             Self::V33(m) => m.take_bits(),
             Self::X2(m) => m.take_bits(),
+            Self::K56(m) => m.take_bits(),
             Self::V91(m) => m.modem_mut().take_bits(),
         }
     }
@@ -480,6 +498,7 @@ impl Pump {
             Self::V90Server(m) => m.modem_mut().send_bits(bits),
             Self::V33(m) => m.send_bits(bits),
             Self::X2(m) => m.send_bits(bits),
+            Self::K56(m) => m.send_bits(bits),
             Self::V91(m) => m.modem_mut().send_bits(bits),
         }
     }
@@ -496,6 +515,7 @@ impl Pump {
             Self::V90(m) => m.accepts_bits(),
             Self::V90Server(m) => m.modem().accepts_bits(),
             Self::X2(m) => m.accepts_bits(),
+            Self::K56(m) => m.accepts_bits(),
             Self::V91(m) => m.modem().connected(),
             Self::V22bis(_)
             | Self::V32(_)
@@ -549,6 +569,7 @@ impl Pump {
             Self::V90Server(m) => m.modem().pending_bits(),
             Self::V33(m) => m.pending_bits(),
             Self::X2(m) => m.pending_bits(),
+            Self::K56(m) => m.pending_bits(),
             Self::V91(m) => m.modem().pending_bits(),
         }
     }
@@ -572,6 +593,10 @@ impl Pump {
             // Downstream is PCM, as V.90's: each sample against the next.
             Self::X2(m) => match m.x2() {
                 Some(x) => x.pair(),
+                None => m.v34().and_then(|v| v.constellation_point()),
+            },
+            Self::K56(m) => match m.k56() {
+                Some(k) => k.pair(),
                 None => m.v34().and_then(|v| v.constellation_point()),
             },
             Self::V91(_) => None,
@@ -633,7 +658,7 @@ impl Pump {
             Self::V34(m) => m.snr_db().map(|db| 10f64.powf(-db / 20.0)),
             Self::V26(m) => Some(m.residual_error()),
             Self::V26ter(m) => Some(m.residual_error()),
-            Self::Bell103(_) | Self::Bell202(_) | Self::V23(_) | Self::V90(_) | Self::V90Server(_) | Self::X2(_) | Self::V91(_) => None,
+            Self::Bell103(_) | Self::Bell202(_) | Self::V23(_) | Self::V90(_) | Self::V90Server(_) | Self::X2(_) | Self::K56(_) | Self::V91(_) => None,
         }
     }
 
@@ -662,6 +687,7 @@ impl Pump {
             | Self::V90(_)
             | Self::V90Server(_)
             | Self::X2(_)
+            | Self::K56(_)
             | Self::V91(_) => None,
         }
     }
@@ -697,6 +723,10 @@ impl Pump {
                 Some(x) => x.points(),
                 None => m.v34().and_then(|v| v.constellation_size()).unwrap_or(2),
             },
+            Self::K56(m) => match m.k56() {
+                Some(k) => k.points(),
+                None => m.v34().and_then(|v| v.constellation_size()).unwrap_or(2),
+            },
             Self::V91(_) => 2,
         }
     }
@@ -708,6 +738,8 @@ impl Pump {
                 // A trellis code carries one bit fewer than its alphabet
                 // suggests; the extra one is the encoder's, so the name says
                 // coded rather than a larger alphabet.
+                512 => "512TCM",
+                256 => "256TCM",
                 128 => "128TCM",
                 64 => "64TCM",
                 32 => "32TCM",
@@ -740,6 +772,13 @@ impl Pump {
             // V.92's upstream is PCM too, and is drawn the same way.
             Self::V90Server(m) if m.modem().is_v92() => "PCM",
             Self::X2(m) if m.is_x2() => "PCM",
+            Self::K56(m) if m.is_k56() => "PCM",
+            Self::K56(m) => match m.v34().and_then(|v| v.constellation_size()) {
+                Some(4) => "4PSK",
+                Some(16) => "16QAM",
+                Some(_) => "QAM",
+                None => "DPSK",
+            },
             Self::X2(m) => match m.v34().and_then(|v| v.constellation_size()) {
                 Some(4) => "4PSK",
                 Some(16) => "16QAM",
@@ -764,6 +803,7 @@ impl Pump {
             // them a connected call is depends on where it ended up rather
             // than on what was asked for.
             Self::V32(m) => match m.status() {
+                v32::startup::Status::Connected(rate) if rate > 14_400 => "V.32terbo",
                 v32::startup::Status::Connected(rate) if rate > 9600 => "V.32bis",
                 _ => "V.32",
             },
@@ -780,6 +820,9 @@ impl Pump {
             Self::V90(m) if m.is_v90() || m.v34().training().is_none() => "V.90",
             Self::V90(_) => "V.34",
             Self::V90Server(m) if m.modem().is_x2() => "x2",
+            Self::V90Server(m) if m.modem().is_k56() => "K56flex",
+            Self::V90Server(m) if m.modem().offers_k56() && m.modem().v34().training().is_none() => "K56flex",
+            Self::V90Server(m) if m.modem().offers_k56() => "V.34",
             Self::V90Server(m) if m.modem().offers_x2() => "V.34",
             Self::V90Server(m) if m.modem().is_v92() => "V.92",
             Self::V90Server(m) if m.modem().is_v90() || m.modem().v34().training().is_none() => "V.90",
@@ -787,6 +830,8 @@ impl Pump {
             Self::V33(_) => "V.33",
             Self::X2(m) if m.is_x2() || m.v34().is_some_and(|v| v.training().is_none()) => "x2",
             Self::X2(_) => "V.34",
+            Self::K56(m) if m.is_k56() || m.v34().is_some_and(|v| v.training().is_none()) => "K56flex",
+            Self::K56(_) => "V.34",
             Self::V91(_) => "V.91",
         }
     }
@@ -808,6 +853,7 @@ impl Pump {
             Self::V90Server(m) => m.phase(),
             Self::V33(m) => m.phase(),
             Self::X2(m) => m.phase(),
+            Self::K56(m) => m.phase(),
             Self::V91(m) => m.phase(),
         }
     }
@@ -893,6 +939,7 @@ impl Pump {
             Self::V90(m) => Some(m.v34()),
             Self::V90Server(m) => Some(m.modem().v34()),
             Self::X2(m) => m.v34(),
+            Self::K56(m) => m.v34(),
             _ => None,
         }
     }
@@ -1057,6 +1104,9 @@ pub struct V34Training {
     /// Rate renegotiations and cleardowns from data mode, either end's, and
     /// whether the last was a cleardown that ended the call.
     pub renegotiations: u32,
+    /// What this end's transmitter is down by now, in dB: what the far end's
+    /// INFO1 asked for, or what a link report has since led to.
+    pub reduction: u8,
     /// Full retrains from data mode, all the way back through phase 2 (11.5).
     pub retrains: u32,
     pub cleared_down: bool,
@@ -1107,6 +1157,7 @@ impl V34Report {
                 far_mp: t.far_mp(),
                 rates: t.rates(),
                 renegotiations: t.renegotiations(),
+                reduction: t.transmit_reduction(),
                 retrains: startup.retrains(),
                 cleared_down: t.status() == v34::training::Status::ClearedDown,
                 found_again: t.found_again(),
@@ -1118,7 +1169,7 @@ impl V34Report {
     fn mp(mp: &v34::mp::Mp) -> String {
         let enabled = (1..=14).filter(|r| mp.rates >> (r - 1) & 1 == 1).count();
         format!(
-            "up to {} call to answer and {} answer to call, {}-state trellis{}{}, {} rates{}, {}",
+            "up to {} call to answer and {} answer to call, {}-state trellis{}{}, {} rates{}, {}{}",
             u32::from(mp.call_to_answer) * 2400,
             u32::from(mp.answer_to_call) * 2400,
             match mp.trellis {
@@ -1130,21 +1181,48 @@ impl V34Report {
             if mp.expanded_shaping { ", expanded shaping" } else { "" },
             enabled,
             if mp.asymmetric { " either way" } else { ", the same both ways" },
-            if mp.precoding.is_some() { "precoding coefficients" } else { "no precoding" }
+            match mp.precoding {
+                None => "no precoding (Type 0)".to_owned(),
+                Some(h) if h.iter().all(|&c| c == (0, 0)) => "precoding coefficients of zero".to_owned(),
+                // 14 bits after the point (Table 21).
+                Some(h) => format!(
+                    "precoding coefficients {}",
+                    h.map(|(re, im)| format!("{:+.2}{:+.2}j", f64::from(re) / 16384.0, f64::from(im) / 16384.0)).join(" ")
+                ),
+            },
+            if mp.auxiliary { ", auxiliary channel" } else { "" }
         )
     }
 
-    /// One direction's settlement, as the panel says it.
-    fn direction(rate: v34::info::SymbolRate, probed: v34::info::Probed) -> String {
+    /// One direction's settlement, as the panel says it: with the power
+    /// reduction its receiver asked its transmitter for in INFO1, and how
+    /// much more that receiver said it could take (Tables 15 and 16).
+    fn direction(rate: v34::info::SymbolRate, probed: v34::info::Probed, power: (u8, u8)) -> String {
         if probed.max_rate == 0 {
             return format!("{} symbols/s, unusable", rate.nominal());
         }
         format!(
-            "{} symbols/s, {} bit/s, {} carrier, pre-emphasis {}",
+            "{} symbols/s, {} bit/s, {} carrier, pre-emphasis {}, power down {} dB asked, {} more tolerated",
             rate.nominal(),
             u32::from(probed.max_rate) * 2400,
             if probed.high_carrier { "high" } else { "low" },
-            probed.pre_emphasis
+            probed.pre_emphasis,
+            power.0,
+            power.1
+        )
+    }
+
+    /// The rest of an INFO1, as the panel says it: the MD its sender will
+    /// send in phase 3, in steps of 35 ms, and how far off 1050 Hz it heard
+    /// the other end's probing tone.
+    fn info1_rest(md_length: u8, offset: Option<f64>) -> String {
+        format!(
+            "{}, heard the 1050 Hz tone {}",
+            match md_length {
+                0 => "no MD".to_owned(),
+                n => format!("MD of {} ms", u32::from(n) * 35),
+            },
+            offset.map_or("with an offset it could not measure".to_owned(), |hz| format!("{hz:+.2} Hz off"))
         )
     }
 
@@ -1176,6 +1254,34 @@ impl V34Report {
                     if far.transmit_3429 { "" } else { ", 3429 not allowed" }
                 ),
             ));
+            // The rest of INFO0 (Table 14).
+            let carriers = |low: bool, high: bool| match (low, high) {
+                (true, true) => "low and high",
+                (true, false) => "low",
+                (false, true) => "high",
+                (false, false) => "none",
+            };
+            rows.push((
+                "V.34 far INFO0",
+                format!(
+                    "{}, carriers at 3000 {} and at 3200 {}, {}, {} clock{}",
+                    if far.can_reduce_power { "can reduce its power" } else { "cannot reduce its power" },
+                    carriers(far.low_carrier_3000, far.high_carrier_3000),
+                    carriers(far.low_carrier_3200, far.high_carrier_3200),
+                    match far.asymmetry {
+                        0 => "the same symbol rate in the two directions".to_owned(),
+                        1 => "symbol rates up to 1 step apart in the two directions".to_owned(),
+                        n => format!("symbol rates up to {n} steps apart in the two directions"),
+                    },
+                    match far.clock & 3 {
+                        0 => "internal",
+                        1 => "receive-timed",
+                        2 => "external",
+                        _ => "reserved",
+                    },
+                    if far.cme { ", a CME modem" } else { "" }
+                ),
+            ));
         }
         if let Some(rtd) = self.round_trip {
             rows.push(("round trip", format!("{:.0} ms", rtd * 1000.0)));
@@ -1200,17 +1306,36 @@ impl V34Report {
             ));
         }
         if let (Some(info1c), Some(info1a)) = (self.info1c, self.info1a) {
+            // Each end's INFO1 asks the other end's transmitter: INFO1c
+            // the answer modem's, INFO1a the call modem's.
             let answer_to_call = Self::direction(
                 info1a.answer_to_call,
                 info1c.probed[info1a.answer_to_call.index() as usize],
+                (info1c.min_power_reduction, info1c.additional_power_reduction),
             );
-            let call_to_answer = Self::direction(info1a.call_to_answer, info1a.probed);
+            let call_to_answer = Self::direction(
+                info1a.call_to_answer,
+                info1a.probed,
+                (info1a.min_power_reduction, info1a.additional_power_reduction),
+            );
             let (towards_us, towards_them) = match self.role {
                 v34::phase2::Role::Call => (answer_to_call, call_to_answer),
                 v34::phase2::Role::Answer => (call_to_answer, answer_to_call),
             };
             rows.push(("V.34 to this end", towards_us));
             rows.push(("V.34 from this end", towards_them));
+            let (far_info1, our_info1) = match self.role {
+                v34::phase2::Role::Call => (
+                    Self::info1_rest(info1a.md_length, info1a.frequency_offset),
+                    Self::info1_rest(info1c.md_length, info1c.frequency_offset),
+                ),
+                v34::phase2::Role::Answer => (
+                    Self::info1_rest(info1c.md_length, info1c.frequency_offset),
+                    Self::info1_rest(info1a.md_length, info1a.frequency_offset),
+                ),
+            };
+            rows.push(("V.34 far INFO1", far_info1));
+            rows.push(("V.34 our INFO1", our_info1));
         }
         if let Some(t) = self.training.as_ref() {
             let points = |size: v34::signals::Size| match size {
@@ -1283,6 +1408,18 @@ impl V34Report {
             if let Some(mp) = t.our_mp.as_ref() {
                 rows.push(("V.34 our MP", Self::mp(mp)));
             }
+            if let (Some(ours), Some(far)) = (t.our_mp.as_ref(), t.far_mp.as_ref()) {
+                rows.push((
+                    "V.34 auxiliary",
+                    match (ours.auxiliary, far.auxiliary) {
+                        (true, true) => "on: both MPs enable it".to_owned(),
+                        (true, false) => "off: only this end's MP enables it".to_owned(),
+                        (false, true) => "off: only the far end's MP enables it".to_owned(),
+                        (false, false) => "off: neither MP enables it".to_owned(),
+                    },
+                ));
+            }
+            rows.push(("V.34 power", format!("this end sends {} dB under its nominal level", t.reduction)));
             if let Some((transmit, receive)) = t.rates {
                 rows.push((
                     "V.34 rates",
@@ -1339,6 +1476,40 @@ pub enum RateChosen {
     /// The same, and a V.92 call that was up has gone back through its
     /// start-up to take it.
     Retraining(Option<u8>),
+}
+
+/// What error control's window lets a call carry one way, and what the
+/// modem under it delivers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ceiling {
+    /// The most the window allows, in octets a second.
+    pub octets_per_second: u32,
+    /// What the modem delivers to this end, in octets a second.
+    pub line: u32,
+    /// V.42's N401 and k as agreed: octets to a frame, and frames that may
+    /// be unacknowledged.
+    pub frame: usize,
+    pub window: u8,
+    pub round_trip_ms: u32,
+}
+
+impl Ceiling {
+    /// The share of the line the window lets through, in percent.
+    pub fn percent(&self) -> u32 {
+        (u64::from(self.octets_per_second) * 100 / u64::from(self.line.max(1))) as u32
+    }
+
+    /// In words, the share first: it is the part worth a colour.
+    pub fn words(&self) -> String {
+        format!(
+            "{} % of the line: {} octets/s, {} frames of {} octets a {} ms round trip",
+            self.percent(),
+            self.octets_per_second,
+            self.window,
+            self.frame,
+            self.round_trip_ms
+        )
+    }
 }
 
 /// One modem.
@@ -1410,6 +1581,14 @@ pub struct Modem {
     /// [`Self::choose_upstream`]); None for the server's own choice. Kept
     /// from call to call.
     pinned_upstream: Option<u8>,
+    /// The highest V.34 data rate this end's MP allows, as a multiple of
+    /// 2400, from the window's V.34 rate menu (see [`Self::choose_v34_rate`]);
+    /// None for the line's own. Kept from call to call.
+    v34_rate: Option<u8>,
+    /// The one V.34 symbol rate phase 2 is to use (see
+    /// [`Self::choose_v34_symbol_rate`]); None for phase 2's own choice. Kept
+    /// from call to call.
+    v34_symbol_rate: Option<v34::info::SymbolRate>,
     /// The calling modem's ear for a far end with no V.8 (see `automode`):
     /// armed at dialling, put away once a V.8 answer or V.32's own is heard.
     pre_v8_ear: Option<automode::Ear>,
@@ -1451,6 +1630,9 @@ pub struct Modem {
     bis: Option<Box<v8bis::Station>>,
     /// What the far end's V.8 bis list said, for the panel.
     bis_far: Option<v8::bis::Message>,
+    /// Whether this call's V.8 bis agreed K56flex: V.34 after V.8 is then
+    /// K56flex's server.
+    k56_agreed: bool,
     /// Which half of a PCM pair this end is: the one that goes with how the
     /// call was placed, whichever end V.8 bis then made the answering modem.
     pcm_end: Role,
@@ -1609,6 +1791,8 @@ impl Modem {
             pinned_rate: None,
             pcm_upstream: v92_pcm_upstream_wanted(),
             pinned_upstream: None,
+            v34_rate: None,
+            v34_symbol_rate: None,
             pre_v8_ear: None,
             forced_carrier: None,
             offering: None,
@@ -1623,6 +1807,7 @@ impl Modem {
             negotiation: None,
             bis: None,
             bis_far: None,
+            k56_agreed: false,
             pcm_end: Role::Calling,
             fax: None,
             fax_result: None,
@@ -2061,6 +2246,8 @@ impl Modem {
                 "V34" => "V.34",
                 "V91" => "V.91",
                 "X2" => "x2",
+                "V32T" => "V.32terbo",
+                "K56" => "K56flex",
                 "V32B" => "V.32bis",
                 "V32" => "V.32",
                 "B103" => "Bell 103",
@@ -2329,6 +2516,23 @@ impl Modem {
         rows
     }
 
+    /// The most that error control lets this call carry towards this end,
+    /// beside what the modem delivers (see [`ec::lapm::ceiling`]).
+    ///
+    /// Nothing without LAPM, and nothing on a line whose round trip the
+    /// start-up did not measure.
+    pub fn error_control_ceiling(&self) -> Option<Ceiling> {
+        let (octets_per_second, frame, window) = self.ec.as_ref()?.ceiling()?;
+        Some(Ceiling {
+            octets_per_second,
+            // LAPM is synchronous: eight bits of line to an octet.
+            line: self.rate()? / 8,
+            frame,
+            window,
+            round_trip_ms: self.pump.as_ref().and_then(Pump::round_trip_ms)?,
+        })
+    }
+
     /// What the error control layer heard the far end say.
     fn error_control_rows(&self) -> Vec<(&'static str, String)> {
         let mut rows = Vec::new();
@@ -2389,6 +2593,12 @@ impl Modem {
                 // answer. A label that can be read as the opposite of what it
                 // means is worse than no label.
                 None => rows.push(("XID", "none received".to_owned())),
+            }
+            // And what the window that came of it costs, where it costs
+            // anything: on a call carried as packets it can be most of the
+            // line.
+            if let Some(c) = self.error_control_ceiling().filter(|c| c.octets_per_second < c.line) {
+                rows.push(("most carried", c.words()));
             }
         } else {
             // The stack has been put away; what it heard was kept.
@@ -2651,6 +2861,65 @@ impl Modem {
         (carrier == "X2" || by_s70) && self.role == Role::Answering && !self.network_a_law
     }
 
+    /// Whether this end offers K56flex: S71 set, answering as a V.90 or V.92
+    /// server, on a mu-law line (K56flex here has no A-law).
+    fn serves_k56(&self) -> bool {
+        let carrier = self.ordinary_carrier();
+        let named = carrier == "K56" || (self.k56() && matches!(carrier, "V90" | "V92"));
+        named && self.pcm_end == Role::Answering && !self.network_a_law
+    }
+
+    /// Offer K56flex from the next call on, or not: S71 (see
+    /// [`Self::serves_k56`]).
+    pub fn set_k56(&mut self, on: bool) {
+        let bits = (self.k56_bits() & !1) | u32::from(on);
+        let _ = self.at.regs.set(K56_REGISTER, bits);
+    }
+
+    /// S71 as a number: bit 0 offers K56flex, bit 1 accepts version 1.
+    fn k56_bits(&self) -> u32 {
+        u32::from(self.at.regs.get(K56_REGISTER).unwrap_or(0))
+    }
+
+    /// Whether S71 offers K56flex as a server.
+    pub fn k56(&self) -> bool {
+        self.k56_bits() & 1 != 0
+    }
+
+    /// Whether S71 accepts a caller that selects K56flex version 1 alone.
+    pub fn k56_version_1(&self) -> bool {
+        self.k56_bits() & 2 != 0
+    }
+
+    /// Whether S71 sends the 7-octet CL that SM56 and D-Modem use, in place
+    /// of the real server's (see `datapump::k56::ns::capabilities`). That
+    /// one offers version 1 alone, and accepts it.
+    pub fn k56_short_cl(&self) -> bool {
+        self.k56_bits() & 4 != 0
+    }
+
+    /// Whether this end dials as a K56flex client: calling with S71 bit 3
+    /// set and `+MS=V34`, `V90` or `V92`, on a mu-law line. V.8 bis answers
+    /// a K56flex server's CL by selecting K56flex; any other answerer gets
+    /// what it would without the bit.
+    fn dials_k56(&self) -> bool {
+        let carrier = self.at.modulation.carrier.as_str();
+        let named = carrier == "K56" || (self.k56_client() && matches!(carrier, "V34" | "V90" | "V92"));
+        named && self.role == Role::Calling && !self.network_a_law
+    }
+
+    /// Whether S71 dials as a K56flex client: bit 3.
+    pub fn k56_client(&self) -> bool {
+        self.k56_bits() & 8 != 0
+    }
+
+    /// Dial as a K56flex client from the next call on, or not: S71 bit 3.
+    /// The other bits are left as they are.
+    pub fn set_k56_client(&mut self, on: bool) {
+        let bits = (self.k56_bits() & !8) | (u32::from(on) << 3);
+        let _ = self.at.regs.set(K56_REGISTER, bits);
+    }
+
     /// Whether this end dials as a U.S. Robotics x2 client: calling with
     /// `+MS=X2`, or with S70 bit 1 set and `+MS=V34`, `V90` or `V92`, on a
     /// mu-law line. V.8 then offers V.34 and no PCM, as a Courier without
@@ -2857,6 +3126,9 @@ impl Modem {
                 self.rescue_quick_connect();
                 return out;
             }
+        }
+        if let Pump::K56(m) = pump {
+            self.line_notes.extend(m.take_notes());
         }
         if let Pump::V91(m) = pump {
             // Codewords both ways, as V.90's digital modem sends them.
@@ -3793,6 +4065,54 @@ impl Modem {
         }
     }
 
+    /// A choice from the window's V.34 rate menu: the highest data rate in
+    /// either direction as a multiple of 2400 (1 is 2400 bit/s, 14 is 33 600),
+    /// or None for what the line allows. It is a ceiling in this end's MP,
+    /// and the data rate each way is the lower of the two ends' MPs. In data
+    /// mode a V.34 call renegotiates to it at once (11.6); otherwise V.34
+    /// start-ups from now on ask for it.
+    pub fn choose_v34_rate(&mut self, rate: Option<u8>) -> RateChosen {
+        self.v34_rate = rate.filter(|r| (1..=14).contains(r));
+        let pinned = self.v34_rate;
+        if let Some(Pump::V34(m)) = self.pump.as_mut() {
+            m.set_asks(v34::training::Asks { max_rate: pinned, ..m.asks() });
+            if matches!(self.state, State::Data | State::OnlineCommand) {
+                return if m.renegotiate(pinned.unwrap_or(14)) { RateChosen::Renegotiating } else { RateChosen::NotNow };
+            }
+        }
+        RateChosen::Pinned(pinned)
+    }
+
+    /// See [`Self::choose_v34_rate`].
+    pub fn v34_rate(&self) -> Option<u8> {
+        self.v34_rate
+    }
+
+    /// A choice from the window's V.34 symbol rate menu: the one symbol rate
+    /// phase 2 is to use in both directions, or None for its own choice from
+    /// the line probe. A symbol rate is settled only in phase 2, so a V.34
+    /// call in data mode retrains (11.5) to take it; otherwise V.34
+    /// start-ups from now on use it. True if a retrain began. A retrain does
+    /// not send INFO0 again, so on a call that started with no pin the far
+    /// end can still choose another symbol rate for one direction when this
+    /// end called.
+    pub fn choose_v34_symbol_rate(&mut self, rate: Option<v34::info::SymbolRate>) -> bool {
+        self.v34_symbol_rate = rate;
+        let up = matches!(self.state, State::Data | State::OnlineCommand);
+        match self.pump.as_mut() {
+            Some(Pump::V34(m)) => {
+                m.phase2_mut().pin_symbol_rate(rate);
+                up && m.retrain()
+            }
+            _ => false,
+        }
+    }
+
+    /// See [`Self::choose_v34_symbol_rate`].
+    pub fn v34_symbol_rate(&self) -> Option<v34::info::SymbolRate> {
+        self.v34_symbol_rate
+    }
+
     /// See [`Self::choose_upstream`].
     pub fn pinned_upstream(&self) -> Option<u8> {
         self.pinned_upstream
@@ -3917,6 +4237,9 @@ impl Modem {
                 m.modem_mut().retrain();
             }
             Some(Pump::V32(m)) => m.ask_for_retrain(),
+            Some(Pump::K56(m)) => {
+                m.retrain();
+            }
             _ => {}
         }
     }
@@ -3932,6 +4255,7 @@ impl Modem {
             Some(Pump::V90(m)) => m.renegotiations() + m.retrains(),
             Some(Pump::V90Server(m)) => m.modem().renegotiations() + m.modem().retrains(),
             Some(Pump::X2(m)) => m.v34().map_or(0, |v| v.renegotiations() + v.retrains()),
+            Some(Pump::K56(m)) => m.renegotiations() + m.retrains() + m.v34().map_or(0, |v| v.renegotiations()),
             _ => 0,
         }
     }
@@ -4295,6 +4619,7 @@ impl Modem {
         // used and there is nothing to negotiate.
         self.bis = None;
         self.bis_far = None;
+        self.k56_agreed = false;
         self.varc_wait = 0;
         self.pcm_end = role;
         self.forced_carrier = None;
@@ -4302,7 +4627,11 @@ impl Modem {
         self.pre_v8_ear = (role == Role::Calling && self.negotiates()).then(|| automode::Ear::new(self.fs));
         self.pump = None;
         self.negotiation = None;
-        if self.at.v8bis && self.negotiates() {
+        // K56flex is selected by V.8 bis alone, so a server offering it
+        // opens with CRe whatever +A8E says.
+        let k56 = role == Role::Answering && self.serves_k56();
+        let k56_client = role == Role::Calling && self.dials_k56();
+        if (self.at.v8bis || k56 || k56_client) && self.negotiates() {
             // V.8 bis first (10.2). The answering station asks what the
             // caller can do, with CRe; the calling one answers with CRd, to
             // be told what the answerer can do and choose itself -- which is
@@ -4310,10 +4639,22 @@ impl Modem {
             // the call as the answering modem.
             let ours = self.bis_capabilities();
             self.bis = Some(Box::new(match role {
-                Role::Calling => v8bis::Station::calling(ours, self.fs).replying(v8bis::OnMr::Ms, v8bis::OnCr::Crd),
+                Role::Calling => v8bis::Station::calling(ours, self.fs)
+                    .replying(v8bis::OnMr::Ms, v8bis::OnCr::Crd)
+                    .dialling_k56(k56_client),
                 // Three times, three seconds apart (10.2.2): a caller is not
-                // always on the line the moment a call is answered.
-                Role::Answering => v8bis::Station::answering(ours, v8::bis::Signal::CRe, self.fs).attempts(3),
+                // always on the line the moment a call is answered. For
+                // K56flex alone, once and two seconds: every caller without
+                // V.8 bis waits that long for its answer tone.
+                Role::Answering if self.at.v8bis => v8bis::Station::answering(ours, v8::bis::Signal::CRe, self.fs)
+                    .attempts(3)
+                    .accepting_k56_version_1(self.k56_version_1() || self.k56_short_cl())
+                    .loud_opening(k56),
+                Role::Answering => v8bis::Station::answering(ours, v8::bis::Signal::CRe, self.fs)
+                    .attempts(1)
+                    .patience(K56_PATIENCE)
+                    .accepting_k56_version_1(self.k56_version_1() || self.k56_short_cl())
+                    .loud_opening(true),
             }));
             // The answering end's V.8 waits for the transaction: ANSam is
             // what follows the ACK (9.9.1). The calling end's starts now and
@@ -4379,7 +4720,9 @@ impl Modem {
                 negotiation = negotiation.offering_x2();
             }
             // An x2 client offers no PCM: a Courier without V.90 does not.
-            if matches!(self.ordinary_carrier(), "V90" | "V92") && !self.dials_x2() {
+            // Nor does a K56flex client once V.8 bis has agreed K56flex.
+            let k56_client = self.k56_agreed && self.role == Role::Calling;
+            if matches!(self.ordinary_carrier(), "V90" | "V92") && !self.dials_x2() && !k56_client {
                 negotiation = match self.pcm_end {
                     Role::Calling => negotiation.offering_pcm(Pcm::ANALOGUE),
                     Role::Answering => negotiation.offering_pcm_on(
@@ -4401,7 +4744,7 @@ impl Modem {
             // has connected to as V.92 before, or to anywhere when told to.
             // A far end that has never heard of it reads the CM behind the
             // QC1a, so asking a stranger costs a fifth of a second.
-            if self.at.modulation.carrier == "V92" && self.quick_connect != QuickConnect::Off && !self.dials_x2() {
+            if self.at.modulation.carrier == "V92" && self.quick_connect != QuickConnect::Off && !self.dials_x2() && !k56_client {
                 negotiation = match self.pcm_end {
                     Role::Answering => negotiation.answering_quick(datapump::v92::memo::DEFAULT_LEVEL),
                     Role::Calling => match (self.quick_memo, self.quick_connect) {
@@ -4435,12 +4778,15 @@ impl Modem {
             // One bit in V.8's menu covers both (Table 4: "V.32 bis/V.32
             // availability"), so the two carriers offer the same thing and
             // differ only in what they will then agree to.
-            "V32" | "V32B" => Some(Modulation::V32bis),
+            // V.32terbo has no bit of its own. It is offered as V.32bis, and
+            // its rate signal then offers 16 800 and 19 200 to a far end that
+            // can read them.
+            "V32" | "V32B" | "V32T" => Some(Modulation::V32bis),
             // Offered first, and V.32bis and V.22bis beside it below: a far end
             // without V.34 picks one of those, and the call goes ahead on it.
             // V.90 rides on V.34's bit, with the PCM category beside it, and
             // V.92 on V.90's: there is no separate V.8 code for it.
-            "V34" | "V90" | "V92" | "V91" | "X2" => Some(Modulation::V34Duplex),
+            "V34" | "V90" | "V92" | "V91" | "X2" | "K56" => Some(Modulation::V34Duplex),
             // V.8 does have a bit for V.21 (Table 4). But this modem's V.21
             // answers with V.25's tone, as a V.21 modem does, rather than
             // ANSam, and nothing after V.8 has been taught to skip it.
@@ -4601,6 +4947,11 @@ impl Modem {
     /// modulations `+MS` allows, and V.42 if error control is wanted.
     fn bis_capabilities(&self) -> v8::bis::Message {
         use v8::bis::{Data, Identification, Kind, Message, Network};
+        // A K56flex server sends the CL a real one sent: data with V.42, and
+        // the K56flex block. V.8 says the rest, as it does after any MS.
+        if self.pcm_end == Role::Answering && self.serves_k56() {
+            return datapump::k56::ns::capabilities(self.k56_short_cl());
+        }
         let carrier = self.ordinary_carrier();
         let server = self.pcm_end == Role::Answering;
         let pcm = |name: &str| carrier == name || (name == "V90" && carrier == "V92");
@@ -4609,10 +4960,10 @@ impl Modem {
             transparent: true,
             v42: self.want_error_control && !self.mnp_only(),
             v42bis: self.want_error_control && !self.mnp_only() && self.at.compression.wanted(),
-            v34: at_least(&["V34", "V90", "V92", "V91", "X2"]),
-            v32bis: at_least(&["V32B", "V34", "V90", "V92", "X2"]),
-            v32: at_least(&["V32", "V32B", "V34", "V90", "V92", "X2"]),
-            v22bis: at_least(&["V22B", "V32", "V32B", "V34", "V90", "V92", "X2"]),
+            v34: at_least(&["V34", "V90", "V92", "V91", "X2", "K56"]),
+            v32bis: at_least(&["V32B", "V32T", "V34", "V90", "V92", "X2", "K56"]),
+            v32: at_least(&["V32", "V32B", "V32T", "V34", "V90", "V92", "X2", "K56"]),
+            v22bis: at_least(&["V22B", "V32", "V32B", "V32T", "V34", "V90", "V92", "X2", "K56"]),
             v90_analogue: pcm("V90") && !server,
             v90_digital: pcm("V90") && server,
             v92_analogue: pcm("V92") && !server,
@@ -4722,8 +5073,16 @@ impl Modem {
                 // 9.9: "the station which receives the MS message shall
                 // configure its modem as the answer modem irrespective of
                 // which station originated the call."
+                let k56_caller = selection.k56() && !selection.answer;
+                if selection.k56() {
+                    self.k56_agreed = true;
+                    self.line_notes.push("V.8 bis: K56flex selected; V.8 next, then K56flex".to_owned());
+                }
                 let answering = if selection.answer { Role::Answering } else { Role::Calling };
-                if answering != self.role || self.negotiation.is_none() {
+                // A K56flex client's V.8 offers V.34 and no PCM: a JM that
+                // selected V.90 would end K56flex (the facts, "Phase 2").
+                // V.8 has sent nothing yet, so it starts again on that menu.
+                if answering != self.role || self.negotiation.is_none() || k56_caller {
                     self.role = answering;
                     self.open_v8();
                 }
@@ -4835,7 +5194,7 @@ impl Modem {
                 // has the answerer offer each in turn.
                 if self.role == Role::Answering && self.at.modulation.automode {
                     self.offering = Some((0, self.call_samples));
-                    self.forced_carrier = Some(automode::OFFERS[0]);
+                    self.forced_carrier = Some(self.automode_offer(0));
                     self.line_notes.push("automode: no CM; offering V.32bis, V.22bis, Bell and V.21 in turn".to_owned());
                 }
                 self.start_pump(None);
@@ -4892,16 +5251,22 @@ impl Modem {
             }
             // A caller that offered V.34 and no PCM to a server offering x2:
             // V.34's answer modem, which an x2 client's marker turns into x2.
+            // V.8 bis agreed K56flex: V.34's answer modem, whose INFO1a
+            // says K56flex where the caller's INFO1c accepts it.
+            Some(Modulation::V34Duplex) if self.k56_agreed && self.serves_k56() => "K56S".to_owned(),
             Some(Modulation::V34Duplex) if self.serves_x2() => "X2S".to_owned(),
             // An x2 client calling: V.8 agreed V.34, and phase 2 says the rest.
             Some(Modulation::V34Duplex) if self.dials_x2() => "X2".to_owned(),
+            // V.8 bis agreed K56flex with this end calling: V.34's call
+            // modem, whose INFO1c says K56flex, and K56flex after it.
+            Some(Modulation::V34Duplex) if self.k56_agreed && self.dials_k56() => "K56".to_owned(),
             Some(Modulation::V34Duplex) => "V34".to_owned(),
             // V.8 cannot tell the two apart, so what it agreed does not
             // change which of them was asked for. Anything else -- a far end
             // that offered it when this end had chosen V.22bis, say -- takes
             // the faster carrier, since there is no reason to hold back.
             Some(Modulation::V32bis) => match self.ordinary_carrier() {
-                chosen @ ("V32" | "V32B") => chosen.to_owned(),
+                chosen @ ("V32" | "V32B" | "V32T") => chosen.to_owned(),
                 _ => "V32B".to_owned(),
             },
             Some(Modulation::V22bis) => "V22B".to_owned(),
@@ -4910,7 +5275,7 @@ impl Modem {
             // whose far end answered with a plain ANS on to V.32bis's own
             // start-up, and so does a V.8 that was turned off.
             _ => match self.ordinary_carrier() {
-                "V34" | "V90" | "V92" | "V91" | "X2" => "V32B".to_owned(),
+                "V34" | "V90" | "V92" | "V91" | "X2" | "K56" => "V32B".to_owned(),
                 other => other.to_owned(),
             },
         } };
@@ -4923,9 +5288,11 @@ impl Modem {
             }
             "V90S" => Pump::V90Server(Box::new(v90::server::Line::new(self.fs, self.server_info0d(), lead_in))),
             "X2S" => Pump::V90Server(Box::new(v90::server::Line::x2(self.fs, lead_in))),
+            "K56S" => Pump::V90Server(Box::new(v90::server::Line::k56(self.fs, lead_in))),
             // U.S. Robotics x2's client: V.34's call modem until the server shows
             // x2, its marker, and x2 from there; V.34 to the end if it does not.
             "X2" => Pump::X2(Box::new(x2::analogue::Line::new(self.fs))),
+            "K56" => Pump::K56(Box::new(k56::client::Line::new(self.fs))),
             "V91" => {
                 // Transparent mode is asked for and not insisted on (8.7): a
                 // route that turns an octet over is granted nothing, and the
@@ -4993,16 +5360,18 @@ impl Modem {
                     Role::Calling => v34::phase2::Role::Call,
                     Role::Answering => v34::phase2::Role::Answer,
                 };
-                let mut modem = v34::startup::Modem::new(role, self.fs);
+                let phase2 = v34::phase2::Modem::with_symbol_rate(role, self.fs, self.v34_symbol_rate);
+                let mut modem = v34::startup::Modem::with_phase2(phase2, self.fs);
                 let asks = v34::training::Asks {
                     auxiliary: Some(self.v34_auxiliary_enabled()),
                     automatic: Some(self.at.regs.get(V34_AUTOMATIC_REGISTER) == Ok(1)),
+                    max_rate: self.v34_rate,
                     ..modem.asks()
                 };
                 modem.set_asks(asks);
                 Pump::V34(Box::new(modem))
             }
-            "V32" | "V32B" => {
+            "V32" | "V32B" | "V32T" => {
                 let hs_role = match role {
                     Role::Calling => v32::startup::Role::Calling,
                     Role::Answering => v32::startup::Role::Answering,
@@ -5026,7 +5395,12 @@ impl Modem {
                 // asked for the first is not to be given the second -- which
                 // is also how to make this modem interwork with a far end that
                 // says V.32bis and cannot hold it.
-                let ceiling = if carrier == "V32" { 9600 } else { 14_400 };
+                // V.32terbo goes to 19 200 (B13 and B14 of the rate signal).
+                let ceiling = match carrier.as_str() {
+                    "V32" => 9600,
+                    "V32T" => 19_200,
+                    _ => 14_400,
+                };
                 let offer = v32::startup::rate_signal(
                     v32::startup::Rates::between(lowest, highest.min(ceiling)),
                 );
@@ -5188,6 +5562,17 @@ impl Modem {
         self.pre_v8_ear.as_mut()?.feed_for(line, blocks)
     }
 
+    /// The carrier of the answering automode's offer `index`.
+    ///
+    /// The V.32bis offer is V.32terbo when `+MS` asked for V.32terbo. A V.32bis
+    /// caller ignores the two extra rate bits, so this costs nothing.
+    fn automode_offer(&self, index: usize) -> &'static str {
+        match automode::OFFERS[index] {
+            "V32B" if self.ordinary_carrier() == "V32T" => "V32T",
+            other => other,
+        }
+    }
+
     /// The answering modem's automode: keep the offer the caller answered,
     /// or move on to the next once it has had [`automode::OFFER_FOR`].
     /// True when the pump was replaced on this sample.
@@ -5208,7 +5593,7 @@ impl Modem {
                 return false;
             }
             self.offering = Some((next, self.call_samples));
-            self.forced_carrier = Some(automode::OFFERS[next]);
+            self.forced_carrier = Some(self.automode_offer(next));
             self.pump = None;
             self.start_pump(None);
             return true;

@@ -137,6 +137,17 @@ fn round_trip(ms: f64) -> Grade {
     }
 }
 
+/// How far under its nominal level this end sends. The far end asks for a
+/// large reduction when the echo or a non-linear line troubles its receiver.
+fn power_down(db: f64) -> Grade {
+    match db {
+        n if n <= 2.0 => Grade::Best,
+        n if n <= 6.0 => Grade::Good,
+        n if n <= 10.0 => Grade::Fair,
+        _ => Grade::Poor,
+    }
+}
+
 fn offset(hz: f64) -> Grade {
     match hz.abs() {
         n if n <= 0.5 => Grade::Best,
@@ -191,6 +202,15 @@ fn window(n: f64) -> Grade {
         n if n >= 32.0 => Grade::Best,
         n if n >= 15.0 => Grade::Good,
         n if n >= 8.0 => Grade::Fair,
+        _ => Grade::Poor,
+    }
+}
+
+/// The share of the line that error control's window lets through.
+fn share_carried(percent: f64) -> Grade {
+    match percent {
+        n if n >= 80.0 => Grade::Good,
+        n if n >= 50.0 => Grade::Fair,
         _ => Grade::Poor,
     }
 }
@@ -253,6 +273,7 @@ fn spans(key: &str, value: &str) -> Vec<Span> {
         }
         "frame size" => with_unit(&mut s, value, " octets", frame_size),
         "window" => with_unit(&mut s, value, " frames", window),
+        "most carried" => with_unit(&mut s, value, " %", share_carried),
         "check sequence" => {
             word(&mut s, value, "32 bit", Grade::Best);
             word(&mut s, value, "16 bit", Grade::Good);
@@ -329,6 +350,16 @@ fn spans(key: &str, value: &str) -> Vec<Span> {
             with_unit(&mut s, value, " bit/s", data_rate);
             before(&mut s, value, " from it", data_rate);
         }
+        "V.34 far INFO0" => {
+            word(&mut s, value, "cannot reduce its power", Grade::Fair);
+            word(&mut s, value, "the same symbol rate", Grade::Good);
+        }
+        "V.34 far INFO1" | "V.34 our INFO1" => with_unit(&mut s, value, " Hz off", offset),
+        "V.34 auxiliary" => {
+            word(&mut s, value, "on", Grade::Best);
+            word(&mut s, value, "off", Grade::Good);
+        }
+        "V.34 power" => with_unit(&mut s, value, " dB under", power_down),
         "INFO0d" | "INFO0a" | "PCM" => {
             word(&mut s, value, "V.92", Grade::Best);
             word(&mut s, value, "V.90", Grade::Good);
@@ -494,6 +525,29 @@ mod tests {
     }
 
     #[test]
+    fn the_new_v34_rows_have_grades() {
+        assert_eq!(
+            graded_parts("V.34 far INFO1", "no MD, heard the 1050 Hz tone +0.04 Hz off"),
+            [("+0.04 Hz off".to_owned(), Grade::Best)]
+        );
+        assert_eq!(
+            graded_parts("V.34 power", "this end sends 10 dB under its nominal level"),
+            [("10 dB under".to_owned(), Grade::Fair)]
+        );
+        assert_eq!(worst("V.34 power", "this end sends 0 dB under its nominal level"), Some(Grade::Best));
+        assert_eq!(worst("V.34 auxiliary", "off: neither MP enables it"), Some(Grade::Good));
+        assert_eq!(worst("V.34 auxiliary", "on: both MPs enable it"), Some(Grade::Best));
+        assert_eq!(
+            worst(
+                "V.34 far INFO0",
+                "can reduce its power, carriers at 3000 low and high and at 3200 low and high, \
+                 the same symbol rate in the two directions, receive-timed clock"
+            ),
+            Some(Grade::Good)
+        );
+    }
+
+    #[test]
     fn slow_and_troubled_figures_are_red() {
         assert_eq!(graded_parts("round trip", "1200 ms"), [("1200 ms".to_owned(), Grade::Poor)]);
         assert_eq!(graded_parts("V.34 rates", "4800 bit/s to this end, 26400 from it")[0].1, Grade::Poor);
@@ -533,6 +587,10 @@ mod tests {
         assert_eq!(graded_parts("compression", "none agreed")[0].1, Grade::Poor);
         assert_eq!(graded_parts("frame size", "256 octets")[0].1, Grade::Best);
         assert_eq!(graded_parts("window", "15 frames")[0].1, Grade::Good);
+        assert_eq!(
+            graded_parts("most carried", "36 % of the line: 2526 octets/s, 15 frames of 128 octets a 760 ms round trip"),
+            [("36 %".to_owned(), Grade::Poor)]
+        );
     }
 
     #[test]

@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use datapump::v34::info::SymbolRate;
 use dsp::Spectrum;
 use line::AudioSink;
 use modem::{Modem, Role, State};
@@ -640,6 +641,8 @@ pub struct Session {
     /// Whether to offer U.S. Robotics x2, as `quick_connect` is kept: 0 not
     /// said, 1 off, 2 on.
     x2: std::sync::atomic::AtomicU8,
+    /// Whether to offer K56flex, kept as `x2` is.
+    k56: std::sync::atomic::AtomicU8,
     /// Set when the window asks for a retrain: V.34 goes back through phase 2
     /// on the same call. The line thread asks the modem and clears it.
     retrain: AtomicBool,
@@ -656,6 +659,15 @@ pub struct Session {
     /// drn of 6.1's ladder, or None for the server's own choice.
     up_request: Mutex<Option<Option<u8>>>,
     up_pinned: Mutex<Option<u8>>,
+    /// A choice from the V.34 rate menu not yet handed to the modem, and the
+    /// highest V.34 data rate this end allows, as the modem last said: a
+    /// multiple of 2400, or None for the line's own.
+    v34_rate_request: Mutex<Option<Option<u8>>>,
+    v34_rate_pinned: Mutex<Option<u8>>,
+    /// A choice from the V.34 symbol rate menu not yet handed to the modem,
+    /// and the one symbol rate V.34 start-ups use: None for phase 2's own.
+    v34_symbol_request: Mutex<Option<Option<SymbolRate>>>,
+    v34_symbol_pinned: Mutex<Option<SymbolRate>>,
     /// A transfer the window has asked for, until the line thread takes it.
     transfer_request: Mutex<Option<TransferRequest>>,
     /// What the transfer is doing, for the window to read.
@@ -778,12 +790,17 @@ impl Default for Session {
             pcm_upstream: std::sync::atomic::AtomicU8::new(0),
             quick_connect: std::sync::atomic::AtomicU8::new(0),
             x2: std::sync::atomic::AtomicU8::new(0),
+            k56: std::sync::atomic::AtomicU8::new(0),
             retrain: AtomicBool::new(false),
             rate_request: Mutex::default(),
             rate_pinned: Mutex::default(),
             rate_menu: Mutex::default(),
             up_request: Mutex::default(),
             up_pinned: Mutex::default(),
+            v34_rate_request: Mutex::default(),
+            v34_rate_pinned: Mutex::default(),
+            v34_symbol_request: Mutex::default(),
+            v34_symbol_pinned: Mutex::default(),
         }
     }
 }
@@ -988,6 +1005,19 @@ impl Session {
         }
     }
 
+    /// Whether a V.90 or V.92 server offers K56flex from the next call on
+    /// (see `Modem::set_k56`, S71).
+    pub fn set_k56(&self, on: bool) {
+        self.k56.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+    }
+
+    fn take_k56(&self) -> Option<bool> {
+        match self.k56.swap(0, Ordering::Relaxed) {
+            0 => None,
+            said => Some(said == 2),
+        }
+    }
+
     fn take_quick_connect(&self) -> Option<bool> {
         match self.quick_connect.swap(0, Ordering::Relaxed) {
             0 => None,
@@ -1046,6 +1076,42 @@ impl Session {
     /// server's own choice.
     pub fn up_pinned(&self) -> Option<u8> {
         self.up_pinned.lock().ok().and_then(|p| *p)
+    }
+
+    /// A choice from the V.34 rate menu: the highest data rate either way as
+    /// a multiple of 2400, or None for the line's own. A V.34 call in data
+    /// mode renegotiates to it.
+    pub fn choose_v34_rate(&self, rate: Option<u8>) {
+        if let Ok(mut request) = self.v34_rate_request.lock() {
+            *request = Some(rate);
+        }
+    }
+
+    fn take_v34_rate_request(&self) -> Option<Option<u8>> {
+        self.v34_rate_request.lock().ok().and_then(|mut r| r.take())
+    }
+
+    /// The highest V.34 data rate this end allows, as a multiple of 2400;
+    /// None for the line's own.
+    pub fn v34_rate_pinned(&self) -> Option<u8> {
+        self.v34_rate_pinned.lock().ok().and_then(|p| *p)
+    }
+
+    /// A choice from the V.34 symbol rate menu, or None for phase 2's own. A
+    /// V.34 call in data mode retrains to take it.
+    pub fn choose_v34_symbol_rate(&self, rate: Option<SymbolRate>) {
+        if let Ok(mut request) = self.v34_symbol_request.lock() {
+            *request = Some(rate);
+        }
+    }
+
+    fn take_v34_symbol_request(&self) -> Option<Option<SymbolRate>> {
+        self.v34_symbol_request.lock().ok().and_then(|mut r| r.take())
+    }
+
+    /// The one symbol rate V.34 start-ups use; None for phase 2's own.
+    pub fn v34_symbol_pinned(&self) -> Option<SymbolRate> {
+        self.v34_symbol_pinned.lock().ok().and_then(|p| *p)
     }
 
     /// The rate V.90 start-ups ask for, as its drn; None for the DIL's own.
@@ -1329,6 +1395,8 @@ fn run(tx: Publisher, control: Arc<Control>, session: Arc<Session>, sink: Arc<Au
     modem.remember_connections(crate::remembered::recognised_connections().map(modem::memos::Memos::open));
     modem.set_pinned_rate(session.rate_pinned());
     modem.choose_upstream(session.up_pinned());
+    modem.choose_v34_rate(session.v34_rate_pinned());
+    modem.choose_v34_symbol_rate(session.v34_symbol_pinned());
     // The rate menu, looked at a few times a second: working it out after a
     // DIL or a fall-back is a choice at every rate.
     let mut menu_looked = Instant::now();
@@ -1853,6 +1921,10 @@ fn run(tx: Publisher, control: Arc<Control>, session: Arc<Session>, sink: Arc<Au
         if let Some(on) = session.take_x2() {
             modem.set_x2(on);
         }
+        if let Some(on) = session.take_k56() {
+            modem.set_k56(on);
+            modem.set_k56_client(on);
+        }
         if let Some(on) = session.take_quick_connect() {
             modem.set_quick_connect(if on {
                 modem::QuickConnect::Recognized
@@ -1884,6 +1956,38 @@ fn run(tx: Publisher, control: Arc<Control>, session: Arc<Session>, sink: Arc<Au
                     tx.log(Direction::Note, format!("{}; retraining to take it", pinned_said(pinned)));
                 }
             }
+        }
+        if let Some(rate) = session.take_v34_rate_request() {
+            let chosen = modem.choose_v34_rate(rate);
+            if let Ok(mut p) = session.v34_rate_pinned.lock() {
+                *p = modem.v34_rate();
+            }
+            let said = match modem.v34_rate() {
+                Some(r) => format!("V.34 rate: at most {} bit/s each way", u32::from(r) * 2400),
+                None => "V.34 rate: what the line allows".to_owned(),
+            };
+            tx.log(
+                Direction::Note,
+                match chosen {
+                    modem::RateChosen::Renegotiating => format!("{said}; renegotiating to take it"),
+                    modem::RateChosen::NotNow => format!("{said}; not now -- a renegotiation is under way, from the next one"),
+                    _ => format!("{said}, from the next V.34 start-up"),
+                },
+            );
+        }
+        if let Some(rate) = session.take_v34_symbol_request() {
+            let retraining = modem.choose_v34_symbol_rate(rate);
+            if let Ok(mut p) = session.v34_symbol_pinned.lock() {
+                *p = modem.v34_symbol_rate();
+            }
+            let said = match modem.v34_symbol_rate() {
+                Some(r) => format!("V.34 symbol rate: {} only", r.nominal()),
+                None => "V.34 symbol rate: phase 2 chooses".to_owned(),
+            };
+            tx.log(
+                Direction::Note,
+                if retraining { format!("{said}; retraining to take it") } else { format!("{said}, from the next V.34 start-up") },
+            );
         }
         if let Some(drn) = session.take_up_request() {
             let (pinned, retraining) = match modem.choose_upstream(drn) {
@@ -3175,6 +3279,25 @@ fn start_link(
         settings.link,
         tx,
     );
+    // A link is where it shows that error control's window is smaller than
+    // the line: a download runs at the window's pace and not the modem's.
+    // Said once, with the way round it, when less than four fifths gets
+    // through.
+    if let Some(c) = modem.error_control_ceiling().filter(|c| c.percent() < 80) {
+        tx.log(
+            Direction::Note,
+            format!(
+                "ppp: error control holds this link to about {} octets/s, {} % of the line: the far end \
+                 allows {} frames of {} octets unacknowledged and the round trip is {} ms. A call with \
+                 no error control (AT\\N0 before dialling) has no such limit, and no correction either",
+                c.octets_per_second,
+                c.percent(),
+                c.window,
+                c.frame,
+                c.round_trip_ms
+            ),
+        );
+    }
     if session.carry_web.load(Ordering::Relaxed) {
         link.carry_web(true, tx);
     }

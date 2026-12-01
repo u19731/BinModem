@@ -11,49 +11,38 @@ dialsnoop.exe                 the same reader, as a program of its own
 
 [docs/usage.md](https://github.com/CasualArclamp/BinModem/blob/main/docs/usage.md) has the setup.
 
-## What's new in 6.1.1
+## What's new in 6.2.1
 
-Version 6.1.1 corrects three V.34 faults of versions 6.0.0 and 6.1.0, and adds colour grades to the **distant modem and call** panel (PR 132).
+Version 6.2.1 gives the K56flex client rate changes and retrains, and it asks for 56000 bit/s where the line allows it (PR 141).
 
-### V.34: the modem stays in step with the line
+### K56flex client: renegotiation and retrain
 
-- **Fault:** some seconds after a V.34 call connected, the window became very slow and then the call ended. The total processor load stayed low, because one thread only was at its limit.
-- **Cause:** when the signal was lost, the receiver tried a resync 107 times each second. One try takes 15 ms with a far end that uses precoding. The search for the data frames near their last position also started again without end, and with the 64-state trellis code it used a third of a processor.
-- **Correction:** the receiver tries a resync less frequently after the signal has been lost for 0.15 s, and one try now uses up to eight threads. The search near the last position stops after two superframes, and the full search continues alone. The trellis step of the two searches is also faster.
-- **Tested** with a replay of the call that showed the fault. In data mode the modem needed up to 1.58 s for 0.5 s of audio. It now needs 0.07 to 0.30 s. A live call had no lag.
+- **Renegotiation:** the client starts a rate change, and it follows a rate change that the server starts.
+- **Retrain:** the client starts a retrain, and it follows a retrain that the server starts. After three retrains in a row, the call ends.
+- **In data mode** the client measures the noise for each mu-law chord each half second:
+  - Symbol errors above 1e-3 at the rate in use: the rate goes down.
+  - A faster rate with symbol errors below 1e-5: the rate goes up to that rate.
+  - Symbol errors above 1e-2: the client starts a retrain.
+- The retrain command of the modem and the retrain count now reach the K56flex client.
+- **Test switches:** `K56_TEST_RENEG=<s>:<index>` and `K56_TEST_RETRAIN=<s>`.
 
-### V.34: the auxiliary channel is off unless you set `ATS75=1`
+### K56flex client: 56000 bit/s where the line allows it
 
-- **Fault:** a server modem did not answer our V.42 frames in three calls. It sent idle ones and then cleared the call down. Version 5.10.0 connected to the same number.
-- **Cause, probable:** from 6.0.0 our MP set the auxiliary channel bit by default, for the link reports between two BinModems. The far MP had the bit off. With our bit off, the same modem answered the XID in 1.3 s in two calls, and the second call held for 2 minutes with LAPM.
-- **Correction:** the default of S75 is now 0. Set `ATS75=1` on the two ends for link reports between two BinModems.
+- **Before:** the client asked for 54000 bit/s on a line with 60 dB.
+- **Now:** the client asks for the fastest rate with expected symbol errors below 1e-5. On a line with 60 dB, that rate is 56000.
 
-### V.34: the rate goes down when the far signal cannot be read
+### V.34: no overflow on a sample far off the grid
 
-- **Fault:** a network echo moved and the canceller did not find it. The far signal came in at 28 dB, where 31 200 bit/s needs 33 dB, and nothing was read for 12 s.
-- **Correction:** this end now examines its own reception each 2 s on all V.34 calls. When the margin stays short, it starts a rate renegotiation to a rate that the line can carry. Before, it did this only with a BinModem at the far end. `ATS76=0` sets it off.
-- **Tested** with a two-end test on a line where the noise goes up by 16 dB. No live call has started this action yet.
-- **Known problem:** the echo search is not changed. When a network echo moves and the canceller does not find it, the call continues at a lower rate. On the test line the rate went from 28 800 to 24 000 bit/s.
+- **Fault:** a debug build stopped with an integer overflow in the V.34 slicer, when the receiver heard a signal that it was not trained on. A release build continued with a wrong point.
+- **Correction:** the slicer limits the value before it becomes an integer.
 
-### Colour grades in the distant panel
+### Tests
 
-- Each row with graded figures has an edge stripe and a dot in one colour.
-- Blue is the best grade. Green, yellow and red follow.
-- A row takes the colour of its worst figure. The modulations row takes the colour of its best item.
-- The grades apply to V.8, V.42, V.34, V.90, V.92, Super G3 fax and V.ARC rows. A row without graded figures stays plain.
-- Put the pointer on a dot to see the legend.
+- Full calls against the BinModem server on a simulated line: the renegotiation of the client, the renegotiation of the server, the retrain of the client, and noise that increases. The data is correct in the two directions after each.
+- Live to Netstalgia Online over SIP: `CONNECT 56000/K56flex/LAPMV44`, a renegotiation to 44000, then the steps up of the client.
 
-| Figure | Blue | Green | Yellow | Red |
-|---|---|---|---|---|
-| Data rate, bit/s | 31200 or more | 19200 or more | 9600 or more | less |
-| V.90 and V.92 downstream, bit/s | 48000 or more | 40000 or more | 32000 or more | less |
-| Symbol rate | 3429 | 3200 | 2743 to 3000 | 2400 |
-| SNR, dB | 38 or more | 33 or more | 28 or more | less |
-| Round trip, ms | 100 or less | 300 or less | 800 or less | more |
-| Frequency offset, Hz | 0.5 or less | 2 or less | 5 or less | more |
-| Far clock, ppm | 10 or less | 50 or less | 100 or less | more |
-| Slips | 0 | 1 | 2 to 5 | more |
+### Known problem
 
-- **Tested** with unit tests for the grader and with sample rows in the window.
+On Netstalgia Online, 4 of 6 retrains came back to data at 56000. One failure was in V.34 phase 2. One failure was in phase 4, with no MP from the server. The cause is not known.
 
-The [6.1.0 release](https://github.com/CasualArclamp/BinModem/releases/tag/v6.1.0) lists the earlier changes.
+The [6.2.0 release](https://github.com/CasualArclamp/BinModem/releases/tag/v6.2.0) lists the earlier changes.

@@ -4,7 +4,9 @@
 
 If this project was worth your time, please consider a [donation via PayPal](https://www.paypal.me/Arclamp).
 
-![BinModem on a V.34 call at 33 600: the faceplate, the call card and the scopes](docs/images/releases/v3.0.0/scopes-v34.png)
+![BinModem on a V.34 call at 33 600: the faceplate, the call card, the scopes and the distant panel](docs/images/releases/v6.2.0/v34.png)
+
+[docs/pictures.md](docs/pictures.md) has pictures of the other modes.
 
 BinModem is a dial-up softmodem in Rust. Everything that a modem does is code:
 the tones, the handshakes, the error control and the compression. The line is
@@ -23,7 +25,7 @@ trunk.
 
 | Function | Summary |
 |---|---|
-| **Modulations** | Bell 103, Bell 212A, Bell 202, V.21, V.22, V.22bis, V.23, V.26, V.26 bis, V.26 ter, V.32, V.32bis, V.33 (four-wire), V.34 (4800 to 33600), V.90 analogue and digital modems (28000 to 56000 PCM down), V.92 with quick connect and modem-on-hold, V.91, U.S. Robotics x2 as a server and as a client, U.S. Robotics HST (7200 to 16 800) |
+| **Modulations** | Bell 103, Bell 212A, Bell 202, V.21, V.22, V.22bis, V.23, V.26, V.26 bis, V.26 ter, V.32, V.32bis, V.33 (four-wire), V.34 (4800 to 33600), V.90 analogue and digital modems (28000 to 56000 PCM down), V.92 with quick connect and modem-on-hold, V.91, U.S. Robotics x2 as a server and as a client, K56flex as a server and as a client (experimental), U.S. Robotics HST (7200 to 16 800) |
 | **Negotiation** | V.8 and ANSam, and the V.25 answer tone |
 | **Error control** | V.42 LAPM, and MNP classes 2 to 4 (the alternative procedure of V.42) |
 | **Compression** | V.44 (LZJH), V.42bis (BTLZ) and MNP class 5 |
@@ -101,6 +103,7 @@ follow it. The session that it carried comes out as text.
 | [docs/usage.md](docs/usage.md) | The AT interface, the live-line setup, ZMODEM, the telnet terminal and every flag |
 | [docs/manual/status.md](docs/manual/status.md) | What works: real calls, V.32bis, V.34, V.90 and the full table of functions |
 | [docs/manual/x2.md](docs/manual/x2.md) | U.S. Robotics x2 as a server, and the test with the Courier firmware |
+| [docs/manual/k56flex.md](docs/manual/k56flex.md) | K56flex as a server and as a client (experimental), and the tests to make on a real line |
 | [docs/manual/fax.md](docs/manual/fax.md) | Fax: V.29, V.27 ter, V.17, Super G3, error correction mode, colour and T.38 |
 | [docs/manual/network.md](docs/manual/network.md) | PPP, web pages through the proxy, the dial-in server and our own TCP |
 | [docs/manual/window-and-sip.md](docs/manual/window-and-sip.md) | The window and its scopes, the SIP caller and the dialler |
@@ -123,10 +126,13 @@ follow it. The session that it carried comes out as text.
 These items are not complete:
 
 - **x2** has not met a real x2 modem yet.
+- **K56flex** is experimental and off by default. The server has met
+  D-Modem's client only, not a real Rockwell or Lucent modem. The client
+  has connected to Netstalgia Online's server.
 - **T.38** works between two BinModem ends. It has not met a real T.38
   gateway or ATA yet.
 - **V.33** has not met a real V.33 modem or a real leased circuit yet.
-- **V.32terbo** is not there: no published document gives its signal.
+- **V.32terbo** has met D-Modem, but not a real V.32terbo modem yet.
 
 [docs/manual/roadmap.md](docs/manual/roadmap.md) has the detail.
 
@@ -137,8 +143,14 @@ Those notes came from D-Modem, from courier-emu and from its own study of the
 server firmware. The level banks for each rate are data from the published
 numbers of D-Modem.
 
-The K56flex design note cites the K56flex facts of libv90modem, the study of
-D-Modem and a recording that Gough Lui published. No code of them is used.
+K56flex comes from the K56flex facts of libv90modem, the study of D-Modem
+and a recording that Gough Lui published. The ring orders and levels of its
+data mapper are data from the published numbers of D-Modem. No code of them
+is used.
+
+The V.32terbo constellations and its non-linear encoder are from D-Modem
+(AGPL-3.0-only), which read them from the Agere soft modem. See
+[docs/design/v32terbo.md](docs/design/v32terbo.md).
 
 ## Licence
 

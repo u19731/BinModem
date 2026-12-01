@@ -41,6 +41,14 @@ bits that go through without a change is different, from one to four. The
 redundant bit gives nine decibels at each rate. That is why 14 400 fits in the
 same channel as 4800.
 
+## V.32terbo
+
+V.32terbo adds 16 800 and 19 200 to V.32bis. Set `AT+MS=V32T`, or select
+V.32terbo in the mode box. It uses the trellis code of V.32bis on 256 and 512
+points, with a non-linear encoder. The tables are from D-Modem. A V.32bis far
+end gets 14 400. [V.32terbo](../design/v32terbo.md) gives the detail and the
+tests against D-Modem.
+
 ## V.33
 
 V.33 operates at 14 400 and 12 000 on a four-wire leased circuit. Set
@@ -70,6 +78,25 @@ multiplexer of clause 10 is not done. See
 
 V.34 works on real calls. Through a VoIP trunk to real modems it has connected
 at 28 800 to 33 600. It carried login banners and PPP without an error.
+
+This table gives the state of each item. The last column says what a call to
+a real modem has shown (2026-11-30, a server modem through a SIP trunk).
+
+| Item | State | Shown with a real modem |
+|---|---|---|
+| Symbol rates 2400 to 3429, data rates 2400 to 33 600 bit/s | Done | 3429 symbols/s, 16 800 to 33 600 bit/s |
+| Constellations to 1664 points | Done | Yes |
+| Rate renegotiation from each end, retrain, cleardown | Done | Yes |
+| Trellis code with 16, 32 and 64 states | Done, in both directions | 64 states, in both directions |
+| Non-linear encoding and expanded shaping | Done, in both directions | Yes, in both directions |
+| Precoding | Done, in both directions | Only with coefficients of zero |
+| Power reduction | Done, in both directions | Our transmitter applied 1 dB and 10 dB |
+| Auxiliary channel, 200 bit/s | Done; off unless `ATS75=1` | No |
+| Modem control of Annex A | Not done | - |
+| Far echo on a SIP trunk, round trip to 1.2 s | Done | 13 to 14 dB removed in training |
+| Echo that moves in data mode | Followed in 0.6 s (strong echo), 3 to 5 s (weak echo) | Yes |
+| Rate down when reception is poor | Done, on all calls; `ATS76=0` sets it off | Not yet started by a live call |
+| Rate up again | Only between two BinModems, with link reports | - |
 
 The recordings of those calls replay through the modem and give the same
 banners. In the replays the modem answers the rate renegotiation of the far
@@ -135,13 +162,23 @@ channel also carries side channel bytes for the modem layer
 
 Two of these modems connect with each trellis code, with non-linear encoding
 on and off, with expanded shaping, with precoding on and off, and with the
-auxiliary channel on and off. The data is correct in both directions. A real
-modem has not yet received from us a request for these items:
+auxiliary channel on and off. The data is correct in both directions.
 
-- The 64-state code, non-linear encoding or expanded shaping.
-- A power reduction.
-- Precoding coefficients.
-- The auxiliary channel.
+A real modem has done these items with us (2026-11-30):
+
+- It sent with the 64-state code, non-linear encoding and expanded shaping,
+  as our MP asked. Our receiver read the data at 33 dB.
+- It asked us for the same three items, and it read our data.
+- It asked us for a power reduction of 1 dB on one call and 10 dB on
+  another, and our transmitter applied it.
+
+A real modem has not yet done these items with us:
+
+- Precoding with coefficients that are not zero. On the test line our
+  receiver found less than 0.5 dB of gain, so our MP sent zero. The far MP
+  also sent zero.
+- The auxiliary channel. One server modem did not answer V.42 when only our
+  MP had the bit on, so the default is now off.
 
 Two BinModems in a loop test exchange link reports. When the noise increases,
 the rate goes down before a retrain, and it goes up again later. When the far
@@ -151,6 +188,28 @@ V.34 has an echo canceller for one pair of wires. Two of these modems on one
 shared virtual cable, with an echo 182 ms away, connect at 33 600. Phase 2
 can still fail on that cable. See
 [docs/design/v34-echo.md](../design/v34-echo.md).
+
+On a SIP trunk the echo of this end comes back from the far hybrid, a round
+trip later. The canceller finds that reflection in the TRN of phase 3. It
+searches to 100 ms past the round trip that phase 2 measured, because the
+reflection was 40 ms past it on one call.
+
+That echo can move in data mode, in steps of 10 ms to 90 ms. The far signal
+does not move with it: a shift of the canceller alone brought a replay back
+to 33 dB with no slip. So the delay changes in our send direction, most
+probably in a jitter buffer that receives our packets. The canceller
+searches for the new position:
+
+- With a strong echo it finds the position in approximately 0.6 s.
+- With a weak echo it searches for up to four seconds, and finds the
+  position in 3 to 5 s. The echo is weak when the far modem asks for a large
+  power reduction.
+- It does not search during a rate renegotiation or a retrain.
+
+Known problem: on a path with jitter the echo can step each second. The
+canceller cannot follow that. The rate then goes down, or the call retrains.
+`BINMODEM_RTP_TRACE=<file>` writes the times of late packets to a file, to
+show if a path has this jitter.
 
 ## V.90
 
@@ -326,9 +385,17 @@ These parts are not done:
 
 ## K56flex
 
-BinModem does not have K56flex. See
-[docs/design/k56flex.md](../design/k56flex.md) for what the public sources
-give, and why it is not in this release.
+BinModem serves K56flex as an experimental option (`ATS71=1`), off by
+default. Calls over SIP with D-Modem's K56flex client connect at 56000 down
+and 31200 up, through renegotiations and retrains of the client. No real
+Rockwell or Lucent modem has connected yet.
+
+BinModem also dials as a K56flex client (`AT+MS=K56` or `ATS71=8`). It
+connects to Netstalgia Online's K56flex server over SIP at 56000 down and
+31200 up. It renegotiates and retrains, its own and the server's. It does
+not measure a digital pad or robbed bits. See
+[docs/manual/k56flex.md](k56flex.md) and
+[docs/design/k56flex.md](../design/k56flex.md).
 
 ## How the constellations were read
 
@@ -347,7 +414,7 @@ and one table.
 
 | | |
 |---|---|
-| **Modulations** | Bell 103 (300), Bell 212A (1200, with a fallback to 103), Bell 202 (1200 half duplex), V.21 (300), V.22 (1200), V.22bis (1200/2400), V.23 (1200/75 and 600/75 in both directions, and 1200 or 600 half duplex), V.26 (2400, alternatives A and B), V.26 bis (2400/1200 half duplex), V.26 ter (2400/1200 duplex with an echo canceller), V.32 (4800/9600, both codings), V.32bis (7200/12000/14400), V.33 (12000/14400, four-wire leased circuit), V.34 (4800 to 33600: shell mapping, 16/32/64-state 4D trellis codes, precoding, non-linear encoding), V.90 analogue and digital modems (28000 to 56000 PCM down, V.34 up: DIL analysis, modulus encoding, spectral shaping, rate renegotiation. The digital modem answers through a softphone), U.S. Robotics x2 as a server (32000 to 56000 PCM down, V.34 up, with the rate changes of the client followed) and as a client (an analogue PCM receiver, V.34 up), V.91 (28000 to 62666 PCM both ways, 64000 in transparent mode) |
+| **Modulations** | Bell 103 (300), Bell 212A (1200, with a fallback to 103), Bell 202 (1200 half duplex), V.21 (300), V.22 (1200), V.22bis (1200/2400), V.23 (1200/75 and 600/75 in both directions, and 1200 or 600 half duplex), V.26 (2400, alternatives A and B), V.26 bis (2400/1200 half duplex), V.26 ter (2400/1200 duplex with an echo canceller), V.32 (4800/9600, both codings), V.32bis (7200/12000/14400), V.32terbo (16800/19200), V.33 (12000/14400, four-wire leased circuit), V.34 (4800 to 33600: shell mapping, 16/32/64-state 4D trellis codes, precoding, non-linear encoding), V.90 analogue and digital modems (28000 to 56000 PCM down, V.34 up: DIL analysis, modulus encoding, spectral shaping, rate renegotiation. The digital modem answers through a softphone), U.S. Robotics x2 as a server (32000 to 56000 PCM down, V.34 up, with the rate changes of the client followed) and as a client (an analogue PCM receiver, V.34 up), V.91 (28000 to 62666 PCM both ways, 64000 in transparent mode) |
 | **Negotiation** | V.8 CM/JM/CI/CJ and ANSam. The V.25 answer tone is told apart from ANSam |
 | **Error control** | V.42 LAPM: detection, HDLC, XID, REJ/SREJ, mod-128. MNP classes 2 to 4, the alternative procedure of V.42 Annex A (10/96 edition), on V.22, V.22bis, V.32, V.32bis and V.34. See [MNP](#mnp) |
 | **Compression** | V.44 (LZJH) and V.42bis (BTLZ), both offered in one XID, and the far end selects one. V.42bis is also followed in band. MNP class 5 on MNP and HST links |
