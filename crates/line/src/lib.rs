@@ -9,6 +9,7 @@ pub mod audio;
 #[cfg(not(all(target_os = "windows", target_arch = "x86")))]
 pub mod duplex;
 pub mod wav;
+#[cfg(not(all(target_os = "windows", target_arch = "x86")))]
 pub mod wide;
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 pub mod winmm;
@@ -18,6 +19,7 @@ pub use audio::{AudioSink, Monitor, listen, output_devices};
 #[cfg(not(all(target_os = "windows", target_arch = "x86")))]
 pub use duplex::{Channel, Duplex, input_devices};
 pub use wav::Wav;
+#[cfg(not(all(target_os = "windows", target_arch = "x86")))]
 pub use wide::Wide;
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
