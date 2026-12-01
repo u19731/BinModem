@@ -227,13 +227,21 @@ jobs:
             throw "VsDevCmd.bat not found."
           }
 
-          cmd /c @"
-          call "$($vsDevCmd.FullName)" -arch=x86 -host_arch=x64 || exit /b 1
-          cl.exe /nologo /c /O2 /Gy /Gs100000 win2k_shim.c /Fowin2k_shim.obj || exit /b 1
-          ml.exe /nologo /c /safeseh /Fowin2k_imp.obj win2k_imp.asm || exit /b 1
-          "@
+          @"
+          @echo off
+          set VSCMD_SKIP_SENDTELEMETRY=1
+          call "$($vsDevCmd.FullName)" -arch=x86 -host_arch=x64 -no_logo
+          if errorlevel 1 exit /b 1
+          where cl.exe ml.exe
+          cl.exe /nologo /c /O2 /Gy /Gs100000 win2k_shim.c /Fowin2k_shim.obj
+          if errorlevel 1 exit /b 1
+          ml.exe /nologo /c /safeseh /Fowin2k_imp.obj win2k_imp.asm
+          if errorlevel 1 exit /b 1
+          "@ | Set-Content -Encoding ascii build_shim.cmd
+
+          cmd.exe /c build_shim.cmd
           if ($LASTEXITCODE -ne 0) {
-            throw "Failed to build Win2K shim objects."
+            throw "build_shim.cmd failed with exit code $LASTEXITCODE"
           }
 
           "WIN2K_SHIM_OBJ=$((Resolve-Path 'win2k_shim.obj').Path)" | Out-File -FilePath $env:GITHUB_ENV -Append
